@@ -45,3 +45,18 @@ export async function createInvite(auth: string, jobId?: string) {
   const token = res.body.link.split('/a/')[1] as string;
   return { jobId: id, inviteId: res.body.invite_id as string, token };
 }
+
+/** Full flow up to a completed evaluation. Returns ids needed by results/override tests. */
+export async function createEvaluatedSubmission(auth: string, answer: string, jobId?: string) {
+  const inv = await createInvite(auth, jobId);
+  await request(app).post(`/public/a/${inv.token}/start`).expect(200);
+  await request(app).post(`/public/a/${inv.token}/submit`).send({ answer }).expect(201);
+  const { rows } = await pool.query(
+    `SELECT s.id AS submission_id, cs.id AS criterion_id
+       FROM submissions s JOIN evaluations e ON e.submission_id = s.id
+       JOIN criterion_scores cs ON cs.evaluation_id = e.id
+      WHERE s.invite_id = $1 ORDER BY cs.weight DESC LIMIT 1`,
+    [inv.inviteId],
+  );
+  return { ...inv, submissionId: rows[0]?.submission_id as string, criterionId: rows[0]?.criterion_id as string };
+}

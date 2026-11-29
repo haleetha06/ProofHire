@@ -9,6 +9,7 @@ import { jobsRouter } from './routes/jobs';
 import { assessmentsRouter } from './routes/assessments';
 import { invitesRouter } from './routes/invites';
 import { candidateRouter } from './routes/candidate';
+import { resultsRouter } from './routes/results';
 import { requireAuth } from './middleware/auth';
 
 export function createApp() {
@@ -24,7 +25,7 @@ export function createApp() {
   app.use('/public', candidateRouter);
   // Everything below requires a recruiter JWT.
   app.use('/jobs', requireAuth, jobsRouter, assessmentsRouter);
-  app.use(requireAuth, invitesRouter);
+  app.use(requireAuth, invitesRouter, resultsRouter);
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(errorHandler);
