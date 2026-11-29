@@ -5,6 +5,8 @@ import cors from 'cors';
 import { config } from './config';
 import { errorHandler } from './errors';
 import { authRouter } from './routes/auth';
+import { jobsRouter } from './routes/jobs';
+import { requireAuth } from './middleware/auth';
 
 export function createApp() {
   const app = express();
@@ -14,6 +16,8 @@ export function createApp() {
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRouter);
+  // Everything below requires a recruiter JWT.
+  app.use('/jobs', requireAuth, jobsRouter);
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(errorHandler);
