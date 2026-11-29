@@ -35,3 +35,13 @@ export async function createApprovedJob(auth: string): Promise<string> {
   await request(app).post(`/jobs/${jobId}/assessment/approve`).set('Authorization', auth).expect(200);
   return jobId;
 }
+
+/** Approved job + one invite. Returns the raw candidate token (parsed from the link). */
+export async function createInvite(auth: string, jobId?: string) {
+  const id = jobId ?? (await createApprovedJob(auth));
+  const res = await request(app).post(`/jobs/${id}/invites`).set('Authorization', auth)
+    .send({ name: 'Casey Candidate', email: 'casey@example.com' });
+  if (res.status !== 201) throw new Error(`invite failed: ${res.status} ${JSON.stringify(res.body)}`);
+  const token = res.body.link.split('/a/')[1] as string;
+  return { jobId: id, inviteId: res.body.invite_id as string, token };
+}

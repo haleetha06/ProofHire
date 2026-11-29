@@ -7,6 +7,8 @@ import { errorHandler } from './errors';
 import { authRouter } from './routes/auth';
 import { jobsRouter } from './routes/jobs';
 import { assessmentsRouter } from './routes/assessments';
+import { invitesRouter } from './routes/invites';
+import { candidateRouter } from './routes/candidate';
 import { requireAuth } from './middleware/auth';
 
 export function createApp() {
@@ -18,7 +20,11 @@ export function createApp() {
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRouter);
   // Everything below requires a recruiter JWT.
+  // Public candidate routes (secret token in the URL instead of a JWT).
+  app.use('/public', candidateRouter);
+  // Everything below requires a recruiter JWT.
   app.use('/jobs', requireAuth, jobsRouter, assessmentsRouter);
+  app.use(requireAuth, invitesRouter);
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(errorHandler);

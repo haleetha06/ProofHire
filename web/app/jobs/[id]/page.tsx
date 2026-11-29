@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import AssessmentEditor, { Assessment } from '@/components/AssessmentEditor';
+import Invites from '@/components/Invites';
 import { api } from '@/lib/api';
 
 type Job = { id: string; title: string; description: string };
@@ -32,8 +33,10 @@ export default function JobPage() {
       <h2>Assessment</h2>
       <AssessmentEditor jobId={id} onChange={setAssessment} />
 
-      {/* INVITES_SECTION */}
-      {assessment?.status !== 'approved' && (
+      <h2>Candidates</h2>
+      {assessment?.status === 'approved' ? (
+        <Invites jobId={id} />
+      ) : (
         <p className="muted">Approve the assessment to start inviting candidates.</p>
       )}
     </>
