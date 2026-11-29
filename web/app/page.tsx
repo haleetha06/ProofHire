@@ -1,69 +1,52 @@
-import Image from "next/image";
-import styles from "./page.module.css";
+'use client';
+// Recruiter login / register.
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { api, setToken } from '@/lib/api';
 
-export default function Home() {
+export default function LoginPage() {
+  const router = useRouter();
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await api<{ token: string }>(`/auth/${mode}`, {
+        method: 'POST',
+        body: { email, password },
+        auth: false,
+      });
+      setToken(res.token);
+      router.push('/jobs');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Image
-          className={styles.logo}
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className={styles.intro}>
-          <h1>
-            To get started, edit the{" "}
-            <code className={styles.code}>page.tsx</code> file.
-          </h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <div style={{ maxWidth: 420, margin: '60px auto' }}>
+      <h1>ProofHire</h1>
+      <p className="muted">Hire on evidence: AI-assisted work samples, human decisions.</p>
+      <form className="card" onSubmit={submit}>
+        <h2 style={{ marginTop: 0 }}>{mode === 'login' ? 'Recruiter login' : 'Create recruiter account'}</h2>
+        <label htmlFor="email">Email</label>
+        <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        <label htmlFor="password">Password (min 8 characters)</label>
+        <input id="password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>{mode === 'login' ? 'Log in' : 'Register'}</button>
+        <button type="button" className="secondary" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
+          {mode === 'login' ? 'Need an account?' : 'Have an account?'}
+        </button>
+      </form>
     </div>
   );
 }
