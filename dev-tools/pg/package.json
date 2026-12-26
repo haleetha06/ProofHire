@@ -1,0 +1,7 @@
+{
+  "name": "proofhire-dev-postgres",
+  "private": true,
+  "type": "module",
+  "description": "Portable Postgres for local tests when the system PostgreSQL install is broken. Run: npm install && node start.mjs",
+  "dependencies": { "embedded-postgres": "^19.0.0-beta.20" }
+}

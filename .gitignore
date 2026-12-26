@@ -5,3 +5,6 @@ dist/
 .env.local
 *.log
 coverage/
+dev-tools/pg/data/
+dev-tools/pg/node_modules/
+dev-tools/shots/
