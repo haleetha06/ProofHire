@@ -25,7 +25,7 @@ type Db = Pick<PoolClient | Pool, 'query'>;
 
 /** A 'running' evaluation older than this is assumed dead (worst case LLM time is ~12 min) and re-queued. */
 const STALE_MINUTES = 15;
-/** After this many attempts a transient provider error is treated as a real failure (the recruiter can retry). */
+/** After this many provider "slow down" errors in a row, it counts as a real failure. A recruiter Retry resets it. */
 export const MAX_TRANSIENT_ATTEMPTS = 5;
 
 /** Creates the pending evaluation for a submission. Call inside the transaction that inserts the submission. */
@@ -126,7 +126,7 @@ function retryAfterMs(err: unknown): number {
 /** Recruiter retry: only a FAILED evaluation can go back to pending. Returns false if it isn't failed. */
 export async function requeueFailed(submissionId: string): Promise<boolean> {
   const { rows } = await pool.query(
-    `UPDATE evaluations SET status = 'pending', error = NULL
+    `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = 0
       WHERE submission_id = $1 AND status = 'failed' RETURNING id`,
     [submissionId],
   );
@@ -141,11 +141,11 @@ export async function processEvaluation(submissionId: string): Promise<'complete
     `UPDATE evaluations
         SET status = 'running', started_at = now(), attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
       WHERE submission_id = $1 AND status = 'pending'
-      RETURNING id, attempts`,
+      RETURNING id, attempts, transient_attempts`,
     [submissionId, llm.model, EVALUATION_PROMPT_VERSION],
   );
   if (!claim.rows[0]) return 'skipped';
-  const { id: evaluationId, attempts } = claim.rows[0];
+  const { id: evaluationId, attempts, transient_attempts: transientSoFar } = claim.rows[0];
   // Every later write is conditional on still holding this exact claim.
   const stillOurs = `id = $1 AND status = 'running' AND attempts = $2`;
 
@@ -167,10 +167,13 @@ export async function processEvaluation(submissionId: string): Promise<'complete
   try {
     result = await evaluate(llm, input);
   } catch (err) {
-    if (isTransientProviderError(err) && attempts < MAX_TRANSIENT_ATTEMPTS) {
+    if (isTransientProviderError(err) && transientSoFar + 1 < MAX_TRANSIENT_ATTEMPTS) {
       // The provider is busy, not broken: put it back in the queue for the next sweep instead of failing it.
       console.warn(`Evaluation for ${submissionId} hit a provider limit (attempt ${attempts}); re-queued.`);
-      await pool.query(`UPDATE evaluations SET status = 'pending', error = NULL WHERE ${stillOurs}`, [evaluationId, attempts]);
+      await pool.query(
+        `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = transient_attempts + 1 WHERE ${stillOurs}`,
+        [evaluationId, attempts],
+      );
       return { requeued: true, retryAfterMs: retryAfterMs(err) };
     }
     const message =

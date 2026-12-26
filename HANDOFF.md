@@ -83,7 +83,7 @@ Caveat: the real Claude model was never run (no API key). Re-run the personas wi
 
 A full code review before pushing found 7 issues; persona testing of the fixes found 2 more.
 Tests: `api/tests/review.test.ts` (24), new cases in `api/tests/fixes.test.ts`, `web/lib/draftSync.test.mjs` (5, `npm test` in web/).
-Totals: **API 131 tests, web 5 tests, all passing.**
+Totals: **API 132 tests, web 5 tests, all passing.**
 
 | # | Issue | Fix |
 |---|---|---|
@@ -96,6 +96,13 @@ Totals: **API 131 tests, web 5 tests, all passing.**
 | R7 | `TRUST_PROXY=true` let clients spoof IPs past the login limit | `parseTrustProxy()` accepts only a hop count 1–10; production warns if unset. |
 | P1 (persona) | Non-UTF-8 database (Windows `createdb` default WIN1252): a Japanese answer gave a 500 | Migration refuses non-UTF-8 DBs with the fix command; README uses `createdb -E UTF8 -T template0`; dev Postgres creates UTF-8. |
 | P2 (persona) | First version of R6 still failed 15/45: a refused call freed its slot and the next one was refused at once | Became the adaptive throttle above. Now 46/46 complete, provider refusals went from 153 to 7. |
+
+Follow-ups after the review (also in PR #1):
+- B1: a recruiter Retry after 5 rate-limit failures failed again on the first 429 (the counter never reset). Migration
+  `004_transient_attempts.sql` adds `transient_attempts` (reset by Retry); `attempts` stays the claim token and never goes back.
+- B2: landing copy overclaimed ("save as you type", "no work is ever lost"). Now: saves every 30 s and on leaving the page.
+- Still open: sweep picks up only 25 pending per minute (slow backlog); throttle is per process (multiplies with
+  several servers); JWT in localStorage; no CI; no web lint; app screens not restyled; never run on the real model.
 
 Review personas: `dev-tools/personas-review.ts` (runs with REAL production rate limits, all from one IP):
 Kenji (Japanese) ranked; Sofia (ML vocabulary) and Omar ("give me 5 minutes") ranked and not flagged; Lena (stitched quote)

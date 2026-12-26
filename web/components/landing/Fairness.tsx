@@ -197,7 +197,7 @@ export function Fairness() {
           </div>
         </Tile>
         <Tile className="lg:col-span-3" delay={0.05}>
-          <TileTitle icon={Clock} title="No work is ever lost" body="Time ran out before they clicked Submit? Their saved draft is submitted for them." />
+          <TileTitle icon={Clock} title="Running out of time isn't fatal" body="Time ran out before they clicked Submit? Their last saved draft is submitted for them." />
           <NoLostWork />
         </Tile>
         <Tile className="lg:col-span-3" delay={0.1}>

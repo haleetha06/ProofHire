@@ -163,6 +163,33 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     });
   });
 
+  it('found after review (B1): a recruiter Retry gets a fresh set of tries, not an instant failure', async () => {
+    // Fails with 429 for the first MAX_TRANSIENT_ATTEMPTS + 2 calls, then the provider recovers.
+    const mock = new MockProvider();
+    let calls = 0;
+    setLlmForTests({
+      model: 'busy-then-ok',
+      complete: async (req) => {
+        if (req.purpose !== 'evaluate_submission') return mock.complete(req);
+        if (++calls <= MAX_TRANSIENT_ATTEMPTS + 2) throw providerError(429);
+        return mock.complete(req);
+      },
+    });
+    const { auth } = await submitCohort(1);
+    await settle();
+    for (let i = 1; i < MAX_TRANSIENT_ATTEMPTS; i++) { await sweepEvaluations(); await settle(); }
+    expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('failed');
+
+    const sub = (await pool.query('SELECT id FROM submissions')).rows[0].id;
+    expect((await request(app).post(`/submissions/${sub}/evaluate`).set('Authorization', auth)).status).toBe(202);
+    await settle();
+    // Before the fix this 429 failed it again immediately (the old counter was already at the limit).
+    expect((await pool.query('SELECT status, transient_attempts FROM evaluations')).rows[0]).toEqual({ status: 'pending', transient_attempts: 1 });
+    await sweepEvaluations(); await settle(); // 429 again, still queued
+    await sweepEvaluations(); await settle(); // provider recovered
+    expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('completed');
+  });
+
   it('a real error (not a rate limit) still fails straight away for a manual retry', async () => {
     setLlmForTests({
       model: 'broken',

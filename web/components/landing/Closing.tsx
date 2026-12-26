@@ -7,7 +7,7 @@ import { EASE, Eyebrow, Reveal, SectionTitle } from './primitives';
 const FOR_CANDIDATES = [
   { icon: FileCheck2, title: 'Real work, no trick questions', body: 'A short task from the actual job. Show what you can do, not how well you interview.' },
   { icon: Clock, title: 'A fair clock', body: 'The server keeps time, instructions appear only when you start, and everyone gets the same window.' },
-  { icon: Save, title: 'Your work is safe', body: 'Drafts save as you type and when you leave the page. If time runs out, your last draft is still submitted.' },
+  { icon: Save, title: 'Your work is safe', body: 'Drafts save every 30 seconds and whenever you leave the page. If time runs out, your last saved draft is submitted for you.' },
   { icon: HeartHandshake, title: 'Judged by a person', body: 'The AI only reads your answer, never your name. A human reviews it and makes the decision.' },
 ];
 
