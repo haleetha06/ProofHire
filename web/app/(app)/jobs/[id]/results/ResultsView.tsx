@@ -215,7 +215,7 @@ export default function ResultsPage() {
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
-    api(`/jobs/${id}/results`).then(setData).catch((e) => setError(e.message));
+    api<{ label: string; results: Result[] }>(`/jobs/${id}/results`).then(setData).catch((e) => setError(e.message));
   }, [id]);
   useEffect(() => { load(); }, [load]);
 

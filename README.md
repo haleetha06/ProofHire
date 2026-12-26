@@ -1,5 +1,7 @@
 # ProofHire
 
+[![CI](https://github.com/haleetha06/ProofHire/actions/workflows/ci.yml/badge.svg)](https://github.com/haleetha06/ProofHire/actions/workflows/ci.yml)
+
 AI-assisted **work-sample** hiring. A recruiter describes a job, AI drafts a realistic task and a scoring rubric,
 the recruiter edits and approves it, candidates complete it under a server-enforced time limit, and AI proposes
 rubric scores **backed by verified quotes from the answer**. The recruiter reviews, overrides, and makes every decision.
