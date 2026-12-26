@@ -2,7 +2,8 @@
 // Candidate assessment page. The SERVER owns the deadline; the timer here is display-only.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { api } from '@/lib/api';
+import { api, API_URL } from '@/lib/api';
+import { createDraftSync, DraftSync } from '@/lib/draftSync';
 
 type View = {
   state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
@@ -11,6 +12,7 @@ type View = {
   server_now: string;
   draft_text: string | null;
   submitted_at: string | null;
+  auto_submitted: boolean;
 };
 
 const AUTOSAVE_MS = 30_000;
@@ -30,16 +32,30 @@ export default function CandidatePage() {
   const [savedAt, setSavedAt] = useState('');
   const [now, setNow] = useState(Date.now());
   const offset = useRef(0); // server clock minus browser clock
-  const lastSaved = useRef('');
+  // Tracks what the server has CONFIRMED; text only counts as saved after a 2xx (see lib/draftSync.ts).
+  const draft = useRef<DraftSync | null>(null);
+  if (!draft.current) {
+    draft.current = createDraftSync(async (text) => {
+      const res = await fetch(`${API_URL}/public/a/${token}/draft`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        // keepalive lets the request finish while the page unloads, but browsers cap its body at 64 KB.
+        keepalive: document.visibilityState === 'hidden' && text.length < 60_000,
+      });
+      return res.ok;
+    });
+  }
   const answerRef = useRef('');
   answerRef.current = answer;
+  const autoSubmitted = useRef(false);
 
   const applyView = useCallback((v: View) => {
     offset.current = new Date(v.server_now).getTime() - Date.now();
     setView(v);
     if (v.draft_text !== null) {
       setAnswer((cur) => cur || v.draft_text || '');
-      lastSaved.current = v.draft_text;
+      draft.current?.markSaved(v.draft_text);
     }
   }, []);
 
@@ -57,17 +73,36 @@ export default function CandidatePage() {
   useEffect(() => {
     if (view?.state !== 'in_progress') return;
     const t = setInterval(async () => {
-      const text = answerRef.current;
-      if (text === lastSaved.current) return;
-      try {
-        await api(`/public/a/${token}/draft`, { method: 'PUT', body: { text }, auth: false });
-        lastSaved.current = text;
-        setSavedAt(new Date().toLocaleTimeString());
-      } catch (e) {
-        setError(`Autosave failed: ${(e as Error).message}`);
-      }
+      const result = await draft.current!.save(answerRef.current);
+      if (result === 'saved') setSavedAt(new Date().toLocaleTimeString());
+      if (result === 'failed') setError('Autosave failed. We will keep trying every 30 seconds; keep this tab open.');
     }, AUTOSAVE_MS);
     return () => clearInterval(t);
+  }, [view?.state, token]);
+
+  // Time's up: submit what's written, so a candidate never loses their work by not clicking in time.
+  useEffect(() => {
+    if (view?.state !== 'in_progress' || !view.deadline || autoSubmitted.current) return;
+    const remainingMs = new Date(view.deadline).getTime() - (now + offset.current);
+    if (remainingMs <= 0 && answerRef.current.trim()) {
+      autoSubmitted.current = true;
+      void submit(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now, view]);
+
+  // Save immediately when the tab is hidden or closed, so a crash or closed laptop loses nothing.
+  // keepalive lets the request finish even while the page is unloading.
+  useEffect(() => {
+    if (view?.state !== 'in_progress') return;
+    const flush = () => void draft.current!.save(answerRef.current);
+    const onVisibility = () => document.visibilityState === 'hidden' && flush();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flush);
+    };
   }, [view?.state, token]);
 
   async function start() {
@@ -82,18 +117,21 @@ export default function CandidatePage() {
     }
   }
 
-  async function submit() {
-    if (!confirm('Submit your answer? You cannot change it afterwards.')) return;
+  async function submit(auto = false) {
+    if (!auto && !confirm('Submit your answer? You cannot change it afterwards.')) return;
     setBusy(true);
     setError('');
     try {
-      await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer }, auth: false });
-      setView(await api<View>(`/public/a/${token}`, { auth: false }));
+      await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
     } catch (e) {
-      setError((e as Error).message);
+      setError(auto
+        ? `Time is up and we couldn't submit automatically (${(e as Error).message}). Your last saved draft will be submitted for you.`
+        : (e as Error).message);
     } finally {
       setBusy(false);
     }
+    // Whatever happened, show the server's view (it may have auto-submitted the saved draft).
+    try { applyView(await api<View>(`/public/a/${token}`, { auth: false })); } catch { /* keep current view */ }
   }
 
   if (error && !view) return <p className="error" role="alert">{error === 'Not found' ? 'This assessment link is invalid.' : error}</p>;
@@ -108,7 +146,7 @@ export default function CandidatePage() {
       {view.state === 'not_started' && (
         <div className="card">
           <p>You will have <strong>{view.task.time_limit_minutes} minutes</strong> once you start. The instructions appear when the timer starts.</p>
-          <p className="muted">Your work is autosaved every 30 seconds. Only your written answer is evaluated; your name and email are never shown to the AI evaluator. A human recruiter makes every decision.</p>
+          <p className="muted">Your work is autosaved every 30 seconds and whenever you leave the page. If time runs out, your answer is submitted automatically. Only your written answer is evaluated; your name and email are never shown to the AI evaluator. A human recruiter makes every decision.</p>
           <button onClick={start} disabled={busy}>Start assessment</button>
         </div>
       )}
@@ -129,16 +167,22 @@ export default function CandidatePage() {
           <label htmlFor="answer">Your answer</label>
           <textarea id="answer" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)} />
           {error && <p className="error" role="alert">{error}</p>}
-          <button onClick={submit} disabled={busy || !answer.trim()}>Submit answer</button>
+          <button onClick={() => submit()} disabled={busy || !answer.trim()}>Submit answer</button>
+          <p className="muted">When the timer reaches zero, your answer is submitted automatically.</p>
         </>
       )}
 
       {view.state === 'submitted' && (
-        <div className="card"><p>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p></div>
+        <div className="card">
+          <p>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
+          {view.auto_submitted && (
+            <p className="muted">Time ran out before you clicked Submit, so your last autosaved draft was submitted for you.</p>
+          )}
+        </div>
       )}
 
       {view.state === 'expired' && (
-        <div className="card"><p>The time limit for this assessment has passed, so it can no longer be submitted.</p></div>
+        <div className="card"><p>The time limit for this assessment has passed and no answer was saved, so there is nothing to submit.</p></div>
       )}
     </div>
   );

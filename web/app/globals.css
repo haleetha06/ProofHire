@@ -1,35 +1,190 @@
-:root {
-  --bg: #f7f7f8; --card: #fff; --text: #1a1a1a; --muted: #666; --border: #ddd;
-  --primary: #2b5cd6; --danger: #c0392b; --ok: #1e8449; --warn: #b9770e;
+/* Layer order must be declared before the import (the first declaration wins). The original hand-written styles
+   live in the low-priority "legacy" layer, so Tailwind utilities and shadcn components always beat them.
+   Remove that block screen by screen as the redesign replaces it. */
+@layer theme, base, legacy, components, utilities;
+@import 'tailwindcss';
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@layer legacy {
+  :root {
+    --legacy-bg: #f7f7f8; --legacy-card: #fff; --legacy-text: #1a1a1a; --legacy-muted: #666; --legacy-border: #ddd;
+    --legacy-primary: #2b5cd6; --legacy-danger: #c0392b; --legacy-ok: #1e8449; --legacy-warn: #b9770e;
+  }
+  * { box-sizing: border-box; }
+  body:has(.app-shell) { margin: 0; background: var(--legacy-bg); color: var(--legacy-text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .app-shell { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  :where(.app-shell) h1 { font-size: 1.6rem; margin: 0 0 12px; }
+  :where(.app-shell) h2 { font-size: 1.2rem; margin: 24px 0 8px; }
+  :where(.app-shell) h3 { font-size: 1rem; margin: 12px 0 6px; }
+  :where(.app-shell) a { color: var(--legacy-primary); }
+  :where(.app-shell) .card { background: var(--legacy-card); border: 1px solid var(--legacy-border); border-radius: 8px; padding: 16px; margin: 12px 0; }
+  :where(.app-shell) label { display: block; font-weight: 600; margin: 10px 0 4px; }
+  :where(.app-shell) input, :where(.app-shell) textarea, :where(.app-shell) select { width: 100%; padding: 8px; border: 1px solid var(--legacy-border); border-radius: 6px; font: inherit; background: #fff; }
+  :where(.app-shell) textarea { min-height: 90px; }
+  :where(.app-shell) button { background: var(--legacy-primary); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; margin: 8px 8px 0 0; }
+  :where(.app-shell) button.secondary { background: #fff; color: var(--legacy-primary); border: 1px solid var(--legacy-primary); }
+  :where(.app-shell) button.danger { background: var(--legacy-danger); }
+  :where(.app-shell) button:disabled { opacity: .5; cursor: not-allowed; }
+  :where(.app-shell) .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  :where(.app-shell) .row > * { flex: 1; min-width: 140px; }
+  :where(.app-shell) .muted { color: var(--legacy-muted); font-size: .9rem; }
+  :where(.app-shell) .error { color: var(--legacy-danger); background: #fdecea; padding: 8px; border-radius: 6px; }
+  :where(.app-shell) .notice { background: #eef3ff; border: 1px solid #c9d7ff; padding: 8px 12px; border-radius: 6px; }
+  :where(.app-shell) .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: .8rem; font-weight: 600; background: #eee; }
+  :where(.app-shell) .badge.ok { background: #e3f4ea; color: var(--legacy-ok); }
+  :where(.app-shell) .badge.warn { background: #fdf2e0; color: var(--legacy-warn); }
+  :where(.app-shell) .badge.bad { background: #fdecea; color: var(--legacy-danger); }
+  :where(.app-shell) table { width: 100%; border-collapse: collapse; }
+  :where(.app-shell) th, :where(.app-shell) td { text-align: left; padding: 8px; border-bottom: 1px solid var(--legacy-border); vertical-align: top; }
+  :where(.app-shell) blockquote { margin: 4px 0; padding: 4px 10px; border-left: 3px solid var(--legacy-primary); background: #f3f6ff; font-size: .9rem; white-space: pre-wrap; }
+  :where(.app-shell) pre.answer { white-space: pre-wrap; background: #fafafa; border: 1px solid var(--legacy-border); padding: 12px; border-radius: 6px; font: inherit; }
+  :where(.app-shell) .timer { font-size: 1.4rem; font-weight: 700; }
+  :where(.app-shell) .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  :where(.app-shell) .overflow { overflow-x: auto; }
 }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-.container { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
-h1 { font-size: 1.6rem; margin: 0 0 12px; }
-h2 { font-size: 1.2rem; margin: 24px 0 8px; }
-h3 { font-size: 1rem; margin: 12px 0 6px; }
-a { color: var(--primary); }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 12px 0; }
-label { display: block; font-weight: 600; margin: 10px 0 4px; }
-input, textarea, select { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; background: #fff; }
-textarea { min-height: 90px; }
-button { background: var(--primary); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; margin: 8px 8px 0 0; }
-button.secondary { background: #fff; color: var(--primary); border: 1px solid var(--primary); }
-button.danger { background: var(--danger); }
-button:disabled { opacity: .5; cursor: not-allowed; }
-.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
-.row > * { flex: 1; min-width: 140px; }
-.muted { color: var(--muted); font-size: .9rem; }
-.error { color: var(--danger); background: #fdecea; padding: 8px; border-radius: 6px; }
-.notice { background: #eef3ff; border: 1px solid #c9d7ff; padding: 8px 12px; border-radius: 6px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: .8rem; font-weight: 600; background: #eee; }
-.badge.ok { background: #e3f4ea; color: var(--ok); }
-.badge.warn { background: #fdf2e0; color: var(--warn); }
-.badge.bad { background: #fdecea; color: var(--danger); }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
-blockquote { margin: 4px 0; padding: 4px 10px; border-left: 3px solid var(--primary); background: #f3f6ff; font-size: .9rem; white-space: pre-wrap; }
-pre.answer { white-space: pre-wrap; background: #fafafa; border: 1px solid var(--border); padding: 12px; border-radius: 6px; font: inherit; }
-.timer { font-size: 1.4rem; font-weight: 700; }
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.overflow { overflow-x: auto; }
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+/* ProofHire brand palette ("the evidence room"). Dark-first: bronze and sand are for dark surfaces only
+   (bronze on paper is 2.7:1, too low for text). Status colours are muted to sit with the palette. */
+@theme inline {
+  --color-ink: #1e2325;      /* page background */
+  --color-ink-2: #2b3133;    /* cards */
+  --color-ink-3: #343a3c;    /* raised surfaces, borders */
+  --color-paper: #eef0eb;    /* text on dark, light sections */
+  --color-bronze: #a38f6d;   /* the one accent: buttons (with ink text), key strokes */
+  --color-sand: #c9b79c;     /* highlighter, soft accents */
+  --color-sage: #7fa88a;     /* verified */
+  --color-ochre: #d6a243;    /* needs review */
+  --color-brick: #dc7f70;    /* flagged */
+  --font-display: var(--font-instrument), ui-serif, Georgia, serif;
+}
+
+/* Landing page: dark canvas behind everything (no white flash on overscroll). App screens keep their own. */
+@layer base {
+  body:not(:has(.app-shell)) { background-color: var(--color-ink); }
+}

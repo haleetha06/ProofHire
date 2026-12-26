@@ -23,10 +23,14 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+  // The skills box keeps the raw text the recruiter is typing. (Splitting and trimming on every keystroke made
+  // it impossible to type a comma or a space, so you couldn't add a skill or write a two-word one.)
+  const [skillsText, setSkillsText] = useState('');
 
   function apply(a: Assessment | null) {
     setAssessment(a);
     setDraft(a ? structuredClone(a) : null);
+    setSkillsText(a ? a.skills.join(', ') : '');
     onChange?.(a);
   }
 
@@ -52,21 +56,18 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
     }
   }
 
+  const parseSkills = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
+  const body = () => ({ skills: parseSkills(skillsText), task: draft!.task, rubric: draft!.rubric });
+
   const generate = () => run('generate', () => api(`/jobs/${jobId}/assessment/generate`, { method: 'POST' }));
   const save = () =>
     run('save', () =>
-      api(`/jobs/${jobId}/assessment`, {
-        method: 'PUT',
-        body: { skills: draft!.skills, task: draft!.task, rubric: draft!.rubric },
-      }),
+      api(`/jobs/${jobId}/assessment`, { method: 'PUT', body: body() }),
     );
   const approve = () => {
     if (!confirm('Approve this assessment? It becomes read-only and candidates can be invited.')) return;
     run('approve', async () => {
-      await api(`/jobs/${jobId}/assessment`, {
-        method: 'PUT',
-        body: { skills: draft!.skills, task: draft!.task, rubric: draft!.rubric },
-      });
+      await api(`/jobs/${jobId}/assessment`, { method: 'PUT', body: body() });
       return api(`/jobs/${jobId}/assessment/approve`, { method: 'POST' });
     });
   };
@@ -103,8 +104,8 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
       <input
         id="skills"
         disabled={readOnly}
-        value={draft.skills.join(', ')}
-        onChange={(e) => setDraft({ ...draft, skills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })}
+        value={skillsText}
+        onChange={(e) => setSkillsText(e.target.value)}
       />
 
       <label htmlFor="ttitle">Task title</label>
