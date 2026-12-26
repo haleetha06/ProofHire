@@ -277,3 +277,72 @@ describe('invite emails', () => {
     expect((await pool.query(`SELECT kind FROM email_log ORDER BY created_at DESC LIMIT 1`)).rows[0].kind).toBe('resend');
   });
 });
+
+describe('audit trail: every human action is recorded, append-only', () => {
+  const { createEvaluatedSubmission } = require('./helpers');
+  const audit = async (auth: string, jobId: string, inviteId?: string) =>
+    (await request(app).get(`/jobs/${jobId}/audit${inviteId ? `?invite_id=${inviteId}` : ''}`).set('Authorization', auth)).body;
+
+  it('keeps EVERY override with before/after values and reasons (it used to keep only the latest)', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const { submissionId } = await createEvaluatedSubmission(auth, 'I would add a cache in front of the API and load test it before release.', jobId);
+    const cs = (await pool.query(
+      `SELECT cs.id, cs.ai_score FROM criterion_scores cs JOIN evaluations e ON e.id = cs.evaluation_id
+        WHERE e.submission_id = $1 ORDER BY cs.name LIMIT 1`, [submissionId])).rows[0];
+
+    await request(app).patch(`/criterion-scores/${cs.id}/override`).set('Authorization', auth).send({ score: 4, reason: 'Strong caching plan' });
+    await request(app).patch(`/criterion-scores/${cs.id}/override`).set('Authorization', auth).send({ score: 2, reason: 'Re-read: no invalidation strategy' });
+
+    const overrides = (await audit(auth, jobId)).filter((e: any) => e.action === 'score_override');
+    expect(overrides).toHaveLength(2);
+    expect(overrides[0]).toMatchObject({ before_value: { ai_score: cs.ai_score, override_score: null }, after_value: { override_score: 4 }, reason: 'Strong caching plan' });
+    expect(overrides[1]).toMatchObject({ before_value: { override_score: 4, override_reason: 'Strong caching plan' }, after_value: { override_score: 2 } });
+    expect(overrides[1].actor_email).toMatch(/@test\.dev$/);
+  });
+
+  it('records approval (with the frozen rubric), invites, revokes, resends, decisions and retries', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const { inviteId, token } = await createInvite(auth, jobId);
+    await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', auth);
+    await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', auth); // no-op: recorded once
+    await request(app).post(`/invites/${inviteId}/resend`).set('Authorization', auth);
+    await request(app).patch(`/invites/${inviteId}/decision`).set('Authorization', auth).send({ status: 'hold' });
+    await request(app).patch(`/invites/${inviteId}/decision`).set('Authorization', auth).send({ status: 'hold' }); // unchanged: not recorded
+    await request(app).patch(`/invites/${inviteId}/decision`).set('Authorization', auth).send({ status: 'advance' });
+
+    const events = await audit(auth, jobId);
+    expect(events.map((e: any) => e.action)).toEqual([
+      'assessment_approved', 'invite_created', 'invite_revoked', 'invite_resent', 'decision', 'decision',
+    ]);
+    expect(events[0].after_value.rubric.length).toBeGreaterThanOrEqual(3);
+    expect(events.at(-1)).toMatchObject({ before_value: { status: 'hold' }, after_value: { status: 'advance' } });
+    expect(token).toBeTruthy();
+  });
+
+  it('filters by candidate, and other recruiters cannot read it', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const a = await createInvite(auth, jobId);
+    await createInvite(auth, jobId);
+    expect((await audit(auth, jobId, a.inviteId)).map((e: any) => e.action)).toEqual(['invite_created']);
+    const other = await newRecruiter();
+    expect((await request(app).get(`/jobs/${jobId}/audit`).set('Authorization', other.auth)).status).toBe(404);
+  });
+
+  it('the database refuses to edit or delete audit events', async () => {
+    const { auth } = await newRecruiter();
+    await createApprovedJob(auth);
+    await expect(pool.query(`UPDATE audit_events SET reason = 'tampered'`)).rejects.toThrow(/append-only/);
+    await expect(pool.query(`DELETE FROM audit_events`)).rejects.toThrow(/append-only/);
+    expect((await pool.query('SELECT count(*)::int AS n FROM audit_events')).rows[0].n).toBe(1);
+  });
+
+  it('deleting a whole job still cleans up its events (cascade is allowed)', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    await pool.query('DELETE FROM jobs WHERE id = $1', [jobId]);
+    expect((await pool.query('SELECT count(*)::int AS n FROM audit_events')).rows[0].n).toBe(0);
+  });
+});

@@ -149,8 +149,8 @@ function retryAfterMs(err: unknown): number {
 }
 
 /** Recruiter retry: only a FAILED evaluation can go back to pending. Returns false if it isn't failed. */
-export async function requeueFailed(submissionId: string): Promise<boolean> {
-  const { rows } = await pool.query(
+export async function requeueFailed(submissionId: string, db: Db = pool): Promise<boolean> {
+  const { rows } = await db.query(
     `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = 0
       WHERE submission_id = $1 AND status = 'failed' RETURNING id`,
     [submissionId],

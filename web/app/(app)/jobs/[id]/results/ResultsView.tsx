@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import { api } from '@/lib/api';
+import AuditHistory from '@/components/AuditHistory';
 
 type CriterionRow = {
   id: string;
@@ -86,7 +87,13 @@ function OverrideForm({ c, onDone }: { c: CriterionRow; onDone: () => void }) {
   );
 }
 
-function ResultCard({ r, label, reload }: { r: Result; label: string; reload: () => void }) {
+function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; reload: () => void; jobId: string }) {
+  // Bumped after every action so an open History panel reloads.
+  const [historyKey, setHistoryKey] = useState(0);
+  const refresh = () => {
+    reload();
+    setHistoryKey((k) => k + 1);
+  };
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const ev = r.evaluation;
@@ -95,7 +102,7 @@ function ResultCard({ r, label, reload }: { r: Result; label: string; reload: ()
     setError('');
     try {
       await api(`/invites/${r.invite_id}/decision`, { method: 'PATCH', body: { status } });
-      reload();
+      refresh();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -105,7 +112,7 @@ function ResultCard({ r, label, reload }: { r: Result; label: string; reload: ()
     setError('');
     try {
       await api(`/submissions/${r.submission.id}/evaluate`, { method: 'POST' });
-      reload();
+      refresh();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -186,7 +193,7 @@ function ResultCard({ r, label, reload }: { r: Result; label: string; reload: ()
                               <div className="muted">{c.override_reason}</div>
                             </div>
                           )}
-                          <OverrideForm c={c} onDone={reload} />
+                          <OverrideForm c={c} onDone={refresh} />
                         </td>
                       </tr>
                     ))}
@@ -202,6 +209,7 @@ function ResultCard({ r, label, reload }: { r: Result; label: string; reload: ()
           <button className="secondary" onClick={() => decide('hold')}>Hold</button>
           <button className="danger" onClick={() => decide('reject')}>Reject</button>
           {error && <p className="error" role="alert">{error}</p>}
+          <AuditHistory key={historyKey} jobId={jobId} inviteId={r.invite_id} />
         </div>
       )}
     </div>
@@ -252,6 +260,7 @@ export default function ResultsPage() {
                 r={r}
                 label={showNames ? `${r.candidate.name} (${r.candidate.email})` : `Candidate ${r.submission.id.slice(0, 6)}`}
                 reload={load}
+                jobId={id}
               />
             ))}
           </section>

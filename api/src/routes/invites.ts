@@ -10,6 +10,7 @@ import { getOwnedJob, idParam } from '../db/ownership';
 import { config } from '../config';
 import { autoSubmitExpired } from '../session/autosubmit';
 import { getEmail, inviteEmail } from '../email';
+import { recordEvent } from '../audit';
 
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -64,7 +65,7 @@ async function deliver(inviteId: string, link: string, kind: 'invite' | 'resend'
 /** Loads an invite the recruiter owns (404 otherwise), locked for update when a transaction is given. */
 async function ownedInviteForUpdate(db: Pick<typeof pool, 'query'>, inviteId: string, rid: string) {
   const { rows } = await db.query(
-    `SELECT i.id, i.started_at, i.revoked_at, (s.id IS NOT NULL) AS submitted
+    `SELECT i.id, i.started_at, i.revoked_at, i.expires_at, j.id AS job_id, (s.id IS NOT NULL) AS submitted
        FROM invites i
        JOIN assessments a ON a.id = i.assessment_id
        JOIN jobs j ON j.id = a.job_id
@@ -114,6 +115,10 @@ invitesRouter.post('/jobs/:id/invites', async (req, res) => {
        VALUES ($1, $2, $3, now() + make_interval(days => $4)) RETURNING id, created_at, expires_at`,
       [a.rows[0].id, candidateId, hashToken(token), expires_in_days],
     );
+    await recordEvent(db, {
+      jobId: job.id, inviteId: inv.rows[0].id, actorId: rid, action: 'invite_created',
+      after: { expires_at: inv.rows[0].expires_at },
+    });
     return inv.rows[0];
   });
 
@@ -162,6 +167,9 @@ invitesRouter.post('/invites/:id/revoke', async (req, res) => {
       'UPDATE invites SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 RETURNING id, revoked_at',
       [inv.id],
     );
+    if (!inv.revoked_at) {
+      await recordEvent(db, { jobId: inv.job_id, inviteId: inv.id, actorId: rid, action: 'invite_revoked' });
+    }
     return rows[0];
   });
   res.json(row);
@@ -182,6 +190,10 @@ invitesRouter.post('/invites/:id/resend', async (req, res) => {
         WHERE id = $1 RETURNING id, expires_at`,
       [inv.id, hashToken(token), expires_in_days],
     );
+    await recordEvent(db, {
+      jobId: inv.job_id, inviteId: inv.id, actorId: rid, action: 'invite_resent',
+      before: { revoked_at: inv.revoked_at, expires_at: inv.expires_at }, after: { expires_at: rows[0].expires_at },
+    });
     return rows[0];
   });
   const link = linkFor(token);
@@ -199,13 +211,28 @@ const decisionBody = z.object({ status: z.enum(['advance', 'hold', 'reject']) })
 
 invitesRouter.patch('/invites/:id/decision', async (req, res) => {
   const { status } = decisionBody.parse(req.body);
-  const { rows } = await pool.query(
-    `UPDATE invites i SET final_status = $3, decided_at = now()
-       FROM assessments a, jobs j
-      WHERE i.id = $1 AND a.id = i.assessment_id AND j.id = a.job_id AND j.recruiter_id = $2
-      RETURNING i.id, i.final_status, i.decided_at`,
-    [idParam(req.params.id), recruiterId(req), status],
-  );
-  if (!rows[0]) throw notFound();
-  res.json(rows[0]);
+  const rid = recruiterId(req);
+  const row = await withTransaction(async (db) => {
+    const prev = await db.query(
+      `SELECT i.id, i.final_status, j.id AS job_id
+         FROM invites i JOIN assessments a ON a.id = i.assessment_id JOIN jobs j ON j.id = a.job_id
+        WHERE i.id = $1 AND j.recruiter_id = $2
+        FOR UPDATE OF i`,
+      [idParam(req.params.id), rid],
+    );
+    const old = prev.rows[0];
+    if (!old) throw notFound();
+    const { rows } = await db.query(
+      `UPDATE invites SET final_status = $2, decided_at = now() WHERE id = $1 RETURNING id, final_status, decided_at`,
+      [old.id, status],
+    );
+    if (old.final_status !== status) {
+      await recordEvent(db, {
+        jobId: old.job_id, inviteId: old.id, actorId: rid, action: 'decision',
+        before: { status: old.final_status }, after: { status },
+      });
+    }
+    return rows[0];
+  });
+  res.json(row);
 });

@@ -1,7 +1,8 @@
 // Recruiter review: ranked results (decision support), per-criterion overrides, evaluation retry.
 import { Router } from 'express';
 import { z } from 'zod';
-import { pool } from '../db/pool';
+import { pool, withTransaction } from '../db/pool';
+import { recordEvent } from '../audit';
 import { HttpError, notFound } from '../errors';
 import { recruiterId } from '../middleware/auth';
 import { getOwnedJob, idParam } from '../db/ownership';
@@ -122,38 +123,80 @@ const overrideBody = z.object({
 
 resultsRouter.patch('/criterion-scores/:id/override', async (req, res) => {
   const { score, reason } = overrideBody.parse(req.body);
+  const rid = recruiterId(req);
+  const row = await withTransaction(async (db) => {
+    // Lock the row and read the value BEFORE the change, for the audit trail.
+    const prev = await db.query(
+      `SELECT cs.id, cs.name, cs.ai_score, cs.override_score, cs.override_reason, j.id AS job_id, i.id AS invite_id
+         FROM criterion_scores cs
+         JOIN evaluations e ON e.id = cs.evaluation_id
+         JOIN submissions s ON s.id = e.submission_id
+         JOIN invites i ON i.id = s.invite_id
+         JOIN assessments a ON a.id = i.assessment_id
+         JOIN jobs j ON j.id = a.job_id
+        WHERE cs.id = $1 AND j.recruiter_id = $2
+        FOR UPDATE OF cs`,
+      [idParam(req.params.id), rid],
+    );
+    const old = prev.rows[0];
+    if (!old) throw notFound();
+    const { rows } = await db.query(
+      `UPDATE criterion_scores SET override_score = $2, override_reason = $3, overridden_at = now()
+        WHERE id = $1
+        RETURNING id, name, ai_score, override_score, override_reason, overridden_at`,
+      [old.id, score, reason],
+    );
+    await recordEvent(db, {
+      jobId: old.job_id, inviteId: old.invite_id, actorId: rid, action: 'score_override',
+      subjectId: old.id, subjectName: old.name,
+      before: { ai_score: old.ai_score, override_score: old.override_score, override_reason: old.override_reason },
+      after: { override_score: score },
+      reason,
+    });
+    return rows[0];
+  });
+  res.json(row);
+});
+
+// GET /jobs/:id/audit[?invite_id=] -> the append-only history of human actions for a job (or one candidate).
+resultsRouter.get('/jobs/:id/audit', async (req, res) => {
+  const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
+  const inviteId = req.query.invite_id === undefined ? null : idParam(req.query.invite_id);
   const { rows } = await pool.query(
-    `UPDATE criterion_scores cs
-        SET override_score = $3, override_reason = $4, overridden_at = now()
-       FROM evaluations e, submissions s, invites i, assessments a, jobs j
-      WHERE cs.id = $1 AND e.id = cs.evaluation_id AND s.id = e.submission_id AND i.id = s.invite_id
-        AND a.id = i.assessment_id AND j.id = a.job_id AND j.recruiter_id = $2
-      RETURNING cs.id, cs.name, cs.ai_score, cs.override_score, cs.override_reason, cs.overridden_at`,
-    [idParam(req.params.id), recruiterId(req), score, reason],
+    `SELECT ev.id, ev.action, ev.invite_id, ev.subject_id, ev.subject_name, ev.before_value, ev.after_value,
+            ev.reason, ev.created_at, r.email AS actor_email
+       FROM audit_events ev LEFT JOIN recruiters r ON r.id = ev.actor_id
+      WHERE ev.job_id = $1 AND ($2::uuid IS NULL OR ev.invite_id = $2)
+      ORDER BY ev.created_at, ev.id`,
+    [job.id, inviteId],
   );
-  if (!rows[0]) throw notFound();
-  res.json(rows[0]);
+  res.json(rows);
 });
 
 // Retry an evaluation that FAILED (e.g. provider outage). It goes back on the queue; the response does not wait.
 // Completed and in-progress evaluations are never touched.
 resultsRouter.post('/submissions/:id/evaluate', async (req, res) => {
-  const { rows } = await pool.query(
-    `SELECT s.id, e.status
-       FROM submissions s
-       JOIN invites i ON i.id = s.invite_id
-       JOIN assessments a ON a.id = i.assessment_id
-       JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-      WHERE s.id = $1 AND j.recruiter_id = $2`,
-    [idParam(req.params.id), recruiterId(req)],
-  );
-  if (!rows[0]) throw notFound();
-  if (!(await requeueFailed(rows[0].id))) {
-    throw new HttpError(409, rows[0].status === 'completed'
-      ? 'Evaluation already completed'
-      : 'Evaluation is already in progress');
-  }
-  kickEvaluation(rows[0].id);
+  const rid = recruiterId(req);
+  const sub = await withTransaction(async (db) => {
+    const { rows } = await db.query(
+      `SELECT s.id, e.status, i.id AS invite_id, j.id AS job_id
+         FROM submissions s
+         JOIN invites i ON i.id = s.invite_id
+         JOIN assessments a ON a.id = i.assessment_id
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN evaluations e ON e.submission_id = s.id
+        WHERE s.id = $1 AND j.recruiter_id = $2`,
+      [idParam(req.params.id), rid],
+    );
+    if (!rows[0]) throw notFound();
+    if (!(await requeueFailed(rows[0].id, db))) {
+      throw new HttpError(409, rows[0].status === 'completed'
+        ? 'Evaluation already completed'
+        : 'Evaluation is already in progress');
+    }
+    await recordEvent(db, { jobId: rows[0].job_id, inviteId: rows[0].invite_id, actorId: rid, action: 'evaluation_retried' });
+    return rows[0];
+  });
+  kickEvaluation(sub.id);
   res.status(202).json({ status: 'pending' });
 });

@@ -1,6 +1,7 @@
 // Assessment lifecycle for a job: generate (AI draft) -> edit -> approve (read-only afterwards).
 import { Router } from 'express';
-import { pool } from '../db/pool';
+import { pool, withTransaction } from '../db/pool';
+import { recordEvent } from '../audit';
 import { HttpError, notFound } from '../errors';
 import { recruiterId } from '../middleware/auth';
 import { getOwnedJob, idParam } from '../db/ownership';
@@ -81,14 +82,25 @@ assessmentsRouter.put('/:id/assessment', async (req, res) => {
 });
 
 assessmentsRouter.post('/:id/assessment/approve', async (req, res) => {
-  const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
-  const { rows } = await pool.query(
-    `UPDATE assessments SET status = 'approved', approved_at = now(), updated_at = now()
-      WHERE job_id = $1 AND status = 'draft' RETURNING *`,
-    [job.id],
-  );
-  if (!rows[0]) await throwWhyNotDraft(job.id);
-  res.json(toAssessmentDto(rows[0]));
+  const rid = recruiterId(req);
+  const job = await getOwnedJob(rid, idParam(req.params.id));
+  const approved = await withTransaction(async (db) => {
+    const { rows } = await db.query(
+      `UPDATE assessments SET status = 'approved', approved_at = now(), updated_at = now()
+        WHERE job_id = $1 AND status = 'draft' RETURNING *`,
+      [job.id],
+    );
+    if (rows[0]) {
+      // The exact rubric that will be used, frozen in the audit trail.
+      await recordEvent(db, {
+        jobId: job.id, actorId: rid, action: 'assessment_approved',
+        after: { task_title: rows[0].task_title, time_limit_minutes: rows[0].time_limit_minutes, rubric: rows[0].rubric },
+      });
+    }
+    return rows[0];
+  });
+  if (!approved) await throwWhyNotDraft(job.id);
+  res.json(toAssessmentDto(approved));
 });
 
 async function throwWhyNotDraft(jobId: string): Promise<never> {
