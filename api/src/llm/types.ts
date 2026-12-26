@@ -16,3 +16,12 @@ export interface LlmProvider {
 
 /** The model returned something we could not parse/validate, even after a retry. */
 export class LlmOutputError extends Error {}
+
+/**
+ * True for provider errors that will likely succeed later: rate limited (429), overloaded (529), or temporarily
+ * unavailable (502/503/504). Works with the Anthropic SDK's APIError (it carries an HTTP `status`).
+ */
+export function isTransientProviderError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && [429, 502, 503, 504, 529].includes(status);
+}

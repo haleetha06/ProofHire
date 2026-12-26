@@ -8,14 +8,51 @@ function required(name: string): string {
   return v;
 }
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+function jwtSecret(): string {
+  const secret = required('JWT_SECRET');
+  // A short or placeholder secret makes every recruiter token forgeable. Refuse to run like that in production.
+  if (isProduction && (secret.length < 32 || /change-me/i.test(secret))) {
+    throw new Error('JWT_SECRET must be a random string of at least 32 characters in production');
+  }
+  return secret;
+}
+
+/**
+ * TRUST_PROXY: how many proxy hops sit in front of the API (1 on Render/Railway/Fly/Heroku). Unset or 0 = none.
+ * "true" is rejected on purpose: Express would then trust EVERY X-Forwarded-For entry, so any client could
+ * pick its own IP and walk around the login rate limit.
+ */
+export function parseTrustProxy(raw: string | undefined): number | false {
+  const v = raw?.trim().toLowerCase();
+  if (!v || v === 'false' || v === '0') return false;
+  if (v === 'true') throw new Error('TRUST_PROXY=true would let clients spoof their IP. Set the number of proxy hops instead, e.g. TRUST_PROXY=1');
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error('TRUST_PROXY must be a proxy hop count between 1 and 10');
+  return n;
+}
+
+/** Max background AI evaluations running at once in this process (protects the provider's rate limit). */
+function evalConcurrency(): number {
+  const n = Number(process.env.EVAL_CONCURRENCY ?? 4);
+  if (!Number.isInteger(n) || n < 1) throw new Error('EVAL_CONCURRENCY must be a positive integer');
+  return n;
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: required('DATABASE_URL'),
-  jwtSecret: required('JWT_SECRET'),
+  jwtSecret: jwtSecret(),
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  evalConcurrency: evalConcurrency(),
+  // Pause before new AI calls after the provider says "slow down" (when it gives no Retry-After). Short in tests.
+  evalCooldownMs: process.env.NODE_ENV === 'test' ? 50 : 10_000,
   webOrigin: process.env.WEB_ORIGIN ?? 'http://localhost:3000',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
   isTest: process.env.NODE_ENV === 'test',
+  isProduction,
   // Candidates get this many extra seconds after the deadline (network latency etc.).
   submitGraceSeconds: 30,
 };

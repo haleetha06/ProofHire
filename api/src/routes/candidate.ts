@@ -1,31 +1,67 @@
 // Public candidate routes. Auth = possession of the secret invite token in the URL.
 // All timing decisions use the DATABASE clock (now()), never the browser's.
-import { Router } from 'express';
+import { Request, Router } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { pool, withTransaction } from '../db/pool';
 import { HttpError, notFound } from '../errors';
 import { config } from '../config';
 import { hashToken } from './invites';
-import { evaluateAndStore } from '../evaluation/store';
+import { enqueueEvaluation, kickEvaluation } from '../evaluation/store';
+import { autoSubmitExpired } from '../session/autosubmit';
 
 export const candidateRouter = Router();
 
+// Abuse protection, keyed on the invite TOKEN, not the IP. Behind a hosting proxy (or a shared office / bootcamp
+// network) every candidate can share one IP, and an IP limit would then make a big cohort block each other.
+// Submitting is never rate-limited: it is one request per invite, and losing it at the deadline costs a candidate
+// their work. A loose per-IP cap stays only as a flood guard. Tokens are 256-bit, so guessing them is infeasible.
+export function publicRateLimiters(opts: { perTokenPerMin: number; perIpPerMin: number }) {
+  const tokenOf = (req: Request) => /^\/a\/([^/]+)/.exec(req.path)?.[1];
+  const isSubmit = (req: Request) => req.method === 'POST' && /^\/a\/[^/]+\/submit\/?$/.test(req.path);
+  const common = { windowMs: 60 * 1000, standardHeaders: true as const, legacyHeaders: false, skip: isSubmit };
+  return [
+    rateLimit({
+      ...common,
+      limit: opts.perTokenPerMin,
+      keyGenerator: (req) => {
+        const token = tokenOf(req);
+        return token ? `t:${hashToken(token)}` : `ip:${ipKeyGenerator(req.ip ?? '')}`;
+      },
+    }),
+    rateLimit({ ...common, limit: opts.perIpPerMin }),
+  ];
+}
+
+candidateRouter.use(
+  ...publicRateLimiters(
+    config.isTest ? { perTokenPerMin: 10_000, perIpPerMin: 100_000 } : { perTokenPerMin: 60, perIpPerMin: 3_000 },
+  ),
+);
+
 const GRACE = `${config.submitGraceSeconds} seconds`;
+
+function validToken(token: unknown): token is string {
+  return typeof token === 'string' && token.length >= 20 && token.length <= 100;
+}
 
 /** Loads the invite + assessment for a raw token. Candidate PII is NOT selected. */
 async function loadByToken(token: string) {
-  if (typeof token !== 'string' || token.length < 20 || token.length > 100) throw notFound();
+  if (!validToken(token)) throw notFound();
+  const tokenHash = hashToken(token);
+  // If time ran out with a saved draft, the draft becomes the submission (no work is lost).
+  await autoSubmitExpired({ tokenHash });
   const { rows } = await pool.query(
     `SELECT i.id, i.started_at, i.deadline, i.draft_text, i.draft_saved_at,
             a.task_title, a.instructions, a.time_limit_minutes,
-            s.submitted_at,
+            s.submitted_at, s.auto_submitted,
             now() AS server_now,
             (i.deadline IS NOT NULL AND now() > i.deadline + $2::interval) AS expired
        FROM invites i
        JOIN assessments a ON a.id = i.assessment_id
        LEFT JOIN submissions s ON s.invite_id = i.id
       WHERE i.token_hash = $1`,
-    [hashToken(token), GRACE],
+    [tokenHash, GRACE],
   );
   if (!rows[0]) throw notFound();
   return rows[0];
@@ -47,8 +83,10 @@ function view(row: any) {
     started_at: row.started_at,
     deadline: row.deadline,
     server_now: row.server_now,
+    grace_seconds: config.submitGraceSeconds,
     draft_text: state === 'in_progress' ? row.draft_text ?? '' : null,
     submitted_at: row.submitted_at,
+    auto_submitted: !!row.auto_submitted,
   };
 }
 
@@ -71,18 +109,21 @@ candidateRouter.post('/a/:token/start', async (req, res) => {
 
 const draftBody = z.object({ text: z.string().max(50000) });
 
-// Autosave. Only accepted while the session is running.
+// Autosave. Only accepted while the session is running (deadline + grace, by the DB clock).
 candidateRouter.put('/a/:token/draft', async (req, res) => {
   const { text } = draftBody.parse(req.body);
-  const row = await loadByToken(req.params.token);
+  if (!validToken(req.params.token)) throw notFound();
   const { rows } = await pool.query(
-    `UPDATE invites SET draft_text = $2, draft_saved_at = now()
-      WHERE id = $1 AND started_at IS NOT NULL AND now() <= deadline + $3::interval
-        AND NOT EXISTS (SELECT 1 FROM submissions WHERE invite_id = $1)
+    `UPDATE invites i SET draft_text = $2, draft_saved_at = now()
+      WHERE i.token_hash = $1 AND i.started_at IS NOT NULL AND now() <= i.deadline + $3::interval
+        AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.invite_id = i.id)
       RETURNING draft_saved_at`,
-    [row.id, text, GRACE],
+    [hashToken(req.params.token), text, GRACE],
   );
-  if (!rows[0]) throw new HttpError(409, `Cannot save: session is ${stateOf(row).replace('_', ' ')}`);
+  if (!rows[0]) {
+    const row = await loadByToken(req.params.token); // 404 for unknown tokens
+    throw new HttpError(409, `Cannot save: session is ${stateOf(row).replace('_', ' ')}`);
+  }
   res.json({ saved_at: rows[0].draft_saved_at });
 });
 
@@ -106,6 +147,8 @@ candidateRouter.post('/a/:token/submit', async (req, res) => {
         'INSERT INTO submissions (invite_id, answer_text) VALUES ($1, $2) RETURNING id, submitted_at',
         [row.id, answer],
       );
+      // The evaluation job is created in the SAME transaction, so a submission can never exist without one.
+      await enqueueEvaluation(db, s.rows[0].id);
       return s.rows[0];
     } catch (err: any) {
       if (err.code === '23505') throw new HttpError(409, 'Already submitted');
@@ -113,7 +156,7 @@ candidateRouter.post('/a/:token/submit', async (req, res) => {
     }
   });
 
-  // Evaluate after the submission is safely committed. Failures are recorded, never lost.
-  await evaluateAndStore(submission.id);
+  // The candidate gets an immediate answer; AI grading happens in the background.
+  kickEvaluation(submission.id);
   res.status(201).json({ submitted_at: submission.submitted_at });
 });

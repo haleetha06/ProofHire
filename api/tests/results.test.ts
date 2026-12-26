@@ -1,9 +1,9 @@
-import { app, request, resetDb, pool, newRecruiter, createApprovedJob, createEvaluatedSubmission, createInvite } from './helpers';
+import { app, request, resetDb, pool, newRecruiter, createApprovedJob, createEvaluatedSubmission, createInvite, settle, closeDb } from './helpers';
 import { setLlmForTests } from '../src/llm';
 
 beforeEach(resetDb);
 afterEach(() => setLlmForTests(null));
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 const SHORT = 'I would write tests.';
 const LONG = Array.from({ length: 40 }, (_, i) => `Step ${i}: I would design, build and test the feature carefully.`).join(' ');
@@ -20,6 +20,7 @@ describe('results, override, decision', () => {
     expect(res.body.label).toMatch(/Decision support/);
     const totals = res.body.results.map((r: any) => r.evaluation.ai_total);
     expect(totals[0]).toBeGreaterThan(totals[1]);
+    expect(res.body.results.map((r: any) => r.rank)).toEqual([1, 2]);
     expect(res.body.results.every((r: any) => r.final_status === null)).toBe(true);
     expect(res.body.results[0].criteria[0].evidence.length).toBeGreaterThan(0);
   });
@@ -67,6 +68,7 @@ describe('results, override, decision', () => {
     setLlmForTests({ model: 'down', complete: async () => { throw new Error('outage'); } });
     await request(app).post(`/public/a/${inv.token}/start`);
     await request(app).post(`/public/a/${inv.token}/submit`).send({ answer: SHORT }).expect(201);
+    await settle();
     const sub = (await pool.query('SELECT id FROM submissions')).rows[0].id;
 
     const failed = (await request(app).get(`/jobs/${jobId}/results`).set('Authorization', auth)).body.results[0];
@@ -74,7 +76,11 @@ describe('results, override, decision', () => {
 
     setLlmForTests(null); // provider is back
     const retry = await request(app).post(`/submissions/${sub}/evaluate`).set('Authorization', auth);
-    expect(retry.body.status).toBe('completed');
+    expect(retry.status).toBe(202); // queued; the recruiter's request doesn't wait for the LLM
+    await settle();
+    const done = (await request(app).get(`/jobs/${jobId}/results`).set('Authorization', auth)).body.results[0];
+    expect(done.evaluation.status).toBe('completed');
+    expect(done.evaluation.attempts).toBe(2);
     expect((await request(app).post(`/submissions/${sub}/evaluate`).set('Authorization', auth)).status).toBe(409);
   });
 });

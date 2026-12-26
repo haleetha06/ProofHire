@@ -1,14 +1,154 @@
-// Glue between the evaluation module and the database.
-// Loads ONLY task + rubric + answer (the candidates table is never joined), evaluates, and stores the result.
-// LLM failures are stored as status='failed' so nothing is lost and the recruiter can retry.
+// Glue between the evaluation module and the database, run as a small Postgres-backed job queue.
+//
+//   submit ──► enqueueEvaluation() inserts status='pending' (same transaction as the submission)
+//          ──► kickEvaluation() runs processEvaluation() in the background; the HTTP response does not wait
+//   processEvaluation(): claim pending -> running (atomic UPDATE), call the LLM, then complete/fail
+//                        ONLY if this worker still holds the claim. Nothing is ever deleted, so a completed
+//                        evaluation and the recruiter's overrides can't be wiped by a racing retry.
+//   sweepEvaluations(): re-queues stale 'running' rows (crashed process) and submissions with no evaluation.
+//
+// At most config.evalConcurrency evaluations run at once per process, so a cohort whose timers all expire together
+// doesn't fire hundreds of simultaneous AI calls. If the provider still says "slow down" (429/529/5xx), the row
+// goes back to 'pending' and the next sweep (every minute) retries it, instead of failing it for a manual retry.
+//
+// The input query loads ONLY task + rubric + answer: the candidates table is never joined.
+import { Pool, PoolClient } from 'pg';
 import { pool, withTransaction } from '../db/pool';
 import { getLlm } from '../llm';
-import { LlmOutputError } from '../llm/types';
+import { LlmOutputError, isTransientProviderError } from '../llm/types';
+import { config } from '../config';
 import { evaluate } from './evaluator';
 import { EVALUATION_PROMPT_VERSION } from './prompt';
 import { EvaluationInput } from './types';
 
-export async function evaluateAndStore(submissionId: string): Promise<'completed' | 'failed'> {
+type Db = Pick<PoolClient | Pool, 'query'>;
+
+/** A 'running' evaluation older than this is assumed dead (worst case LLM time is ~12 min) and re-queued. */
+const STALE_MINUTES = 15;
+/** After this many attempts a transient provider error is treated as a real failure (the recruiter can retry). */
+export const MAX_TRANSIENT_ATTEMPTS = 5;
+
+/** Creates the pending evaluation for a submission. Call inside the transaction that inserts the submission. */
+export async function enqueueEvaluation(db: Db, submissionId: string): Promise<void> {
+  await db.query(
+    `INSERT INTO evaluations (submission_id, status, model, prompt_version)
+     VALUES ($1, 'pending', $2, $3) ON CONFLICT (submission_id) DO NOTHING`,
+    [submissionId, getLlm().model, EVALUATION_PROMPT_VERSION],
+  );
+}
+
+const inFlight = new Set<Promise<unknown>>();
+
+// Adaptive concurrency (like TCP congestion control). Up to config.evalConcurrency evaluations call the AI at once.
+// When the provider answers "slow down" (429/529/5xx), the limit drops by one and new calls pause for a cooldown;
+// after a run of successes it creeps back up. Without this, a refused call frees its slot instantly, the next
+// candidate grabs it and is refused too, and a whole cohort burns through its retries in seconds.
+let limit = config.evalConcurrency;
+let active = 0;
+let successStreak = 0;
+let pausedUntil = 0;
+const waiting: (() => void)[] = [];
+const SUCCESSES_TO_GROW = 5;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function acquireSlot(): Promise<void> {
+  if (active < limit && waiting.length === 0) active++;
+  else await new Promise<void>((resolve) => waiting.push(resolve)); // releaseSlot() hands the slot over
+  // Respect a cooldown that started while we were waiting.
+  while (Date.now() < pausedUntil) await sleep(pausedUntil - Date.now());
+}
+function releaseSlot(): void {
+  if (active <= limit && waiting.length) waiting.shift()!(); // pass our slot straight on
+  else active--;
+  // The limit may have grown: start more waiters.
+  while (active < limit && waiting.length) {
+    active++;
+    waiting.shift()!();
+  }
+}
+function onProviderBusy(retryAfterMs: number): void {
+  limit = Math.max(1, limit - 1);
+  successStreak = 0;
+  pausedUntil = Math.max(pausedUntil, Date.now() + retryAfterMs);
+}
+function onSuccess(): void {
+  if (++successStreak >= SUCCESSES_TO_GROW && limit < config.evalConcurrency) {
+    limit++;
+    successStreak = 0;
+  }
+}
+
+/** Current state of the throttle (for tests and logs). */
+export function throttleState() {
+  return { limit, active, waiting: waiting.length, pausedMs: Math.max(0, pausedUntil - Date.now()), peak: peakConcurrency };
+}
+/** Most evaluations ever observed running at once in this process (for tests). */
+export let peakConcurrency = 0;
+export function resetThrottle() {
+  peakConcurrency = 0;
+  limit = config.evalConcurrency;
+  successStreak = 0;
+  pausedUntil = 0;
+}
+
+/** Queues processing in the background (fire and forget). Errors are logged; the row stays recoverable. */
+export function kickEvaluation(submissionId: string): void {
+  const p: Promise<unknown> = (async () => {
+    await acquireSlot();
+    peakConcurrency = Math.max(peakConcurrency, active);
+    try {
+      const outcome = await processEvaluation(submissionId);
+      if (outcome === 'completed') onSuccess();
+      if (typeof outcome === 'object') onProviderBusy(outcome.retryAfterMs);
+    } finally {
+      releaseSlot();
+    }
+  })()
+    .catch((err) => console.error(`Evaluation worker crashed for ${submissionId}:`, (err as Error).message))
+    .finally(() => inFlight.delete(p));
+  inFlight.add(p);
+}
+
+/** Waits until every background evaluation started in this process has finished (tests, graceful shutdown). */
+export async function settleEvaluations(): Promise<void> {
+  while (inFlight.size) await Promise.allSettled([...inFlight]);
+}
+
+/** How long the provider asked us to wait (Retry-After header), else a default cooldown. */
+function retryAfterMs(err: unknown): number {
+  const headers = (err as { headers?: Record<string, string> | Headers } | null)?.headers;
+  const raw = headers instanceof Headers ? headers.get('retry-after') : headers?.['retry-after'];
+  const secs = Number(raw);
+  const ms = Number.isFinite(secs) && secs > 0 ? secs * 1000 : config.evalCooldownMs;
+  return Math.min(ms, 120_000);
+}
+
+/** Recruiter retry: only a FAILED evaluation can go back to pending. Returns false if it isn't failed. */
+export async function requeueFailed(submissionId: string): Promise<boolean> {
+  const { rows } = await pool.query(
+    `UPDATE evaluations SET status = 'pending', error = NULL
+      WHERE submission_id = $1 AND status = 'failed' RETURNING id`,
+    [submissionId],
+  );
+  return rows.length > 0;
+}
+
+export async function processEvaluation(submissionId: string): Promise<'completed' | 'failed' | 'skipped' | { requeued: true; retryAfterMs: number }> {
+  const llm = getLlm();
+
+  // Atomic claim. If another worker (or a duplicate kick) got here first, this matches no row.
+  const claim = await pool.query(
+    `UPDATE evaluations
+        SET status = 'running', started_at = now(), attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
+      WHERE submission_id = $1 AND status = 'pending'
+      RETURNING id, attempts`,
+    [submissionId, llm.model, EVALUATION_PROMPT_VERSION],
+  );
+  if (!claim.rows[0]) return 'skipped';
+  const { id: evaluationId, attempts } = claim.rows[0];
+  // Every later write is conditional on still holding this exact claim.
+  const stillOurs = `id = $1 AND status = 'running' AND attempts = $2`;
+
   const { rows } = await pool.query(
     `SELECT s.answer_text, a.task_title, a.instructions, a.rubric
        FROM submissions s
@@ -17,45 +157,69 @@ export async function evaluateAndStore(submissionId: string): Promise<'completed
       WHERE s.id = $1`,
     [submissionId],
   );
-  if (!rows[0]) throw new Error(`submission ${submissionId} not found`);
-
   const input: EvaluationInput = {
     task: { title: rows[0].task_title, instructions: rows[0].instructions },
     rubric: rows[0].rubric,
     answer: rows[0].answer_text,
   };
 
-  const llm = getLlm();
+  let result;
   try {
-    const result = await evaluate(llm, input);
-    await withTransaction(async (db) => {
-      await db.query('DELETE FROM evaluations WHERE submission_id = $1', [submissionId]); // replaces a failed attempt
-      const ev = await db.query(
-        `INSERT INTO evaluations (submission_id, status, model, prompt_version, ai_total, injection_suspected)
-         VALUES ($1, 'completed', $2, $3, $4, $5) RETURNING id`,
-        [submissionId, result.model, result.promptVersion, result.total, result.injectionSuspected],
-      );
-      for (const c of result.criteria) {
-        await db.query(
-          `INSERT INTO criterion_scores (evaluation_id, name, weight, ai_score, evidence, reason, status, review_note)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [ev.rows[0].id, c.name, c.weight, c.aiScore, JSON.stringify(c.evidence), c.reason, c.status, c.reviewNote],
-        );
-      }
-    });
-    return 'completed';
+    result = await evaluate(llm, input);
   } catch (err) {
+    if (isTransientProviderError(err) && attempts < MAX_TRANSIENT_ATTEMPTS) {
+      // The provider is busy, not broken: put it back in the queue for the next sweep instead of failing it.
+      console.warn(`Evaluation for ${submissionId} hit a provider limit (attempt ${attempts}); re-queued.`);
+      await pool.query(`UPDATE evaluations SET status = 'pending', error = NULL WHERE ${stillOurs}`, [evaluationId, attempts]);
+      return { requeued: true, retryAfterMs: retryAfterMs(err) };
+    }
     const message =
       err instanceof LlmOutputError ? err.message : 'AI provider error. The recruiter can retry the evaluation.';
     console.error(`Evaluation failed for submission ${submissionId}:`, (err as Error).message);
-    await withTransaction(async (db) => {
-      await db.query('DELETE FROM evaluations WHERE submission_id = $1', [submissionId]);
-      await db.query(
-        `INSERT INTO evaluations (submission_id, status, model, prompt_version, error)
-         VALUES ($1, 'failed', $2, $3, $4)`,
-        [submissionId, llm.model, EVALUATION_PROMPT_VERSION, message.slice(0, 1000)],
-      );
-    });
+    await pool.query(
+      `UPDATE evaluations SET status = 'failed', error = $3, completed_at = now() WHERE ${stillOurs}`,
+      [evaluationId, attempts, message.slice(0, 1000)],
+    );
     return 'failed';
   }
+
+  return withTransaction(async (db) => {
+    const done = await db.query(
+      `UPDATE evaluations
+          SET status = 'completed', ai_total = $3, scored_weight = $4, injection_suspected = $5, completed_at = now()
+        WHERE ${stillOurs} RETURNING id`,
+      [evaluationId, attempts, result.total, result.scoredWeight, result.injectionSuspected],
+    );
+    if (!done.rows[0]) return 'skipped' as const; // lost the claim (re-queued as stale); the other worker owns it now
+    for (const c of result.criteria) {
+      await db.query(
+        `INSERT INTO criterion_scores (evaluation_id, name, weight, ai_score, evidence, reason, status, review_note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [evaluationId, c.name, c.weight, c.aiScore, JSON.stringify(c.evidence), c.reason, c.status, c.reviewNote],
+      );
+    }
+    return 'completed' as const;
+  });
+}
+
+/** Recovers work after a crash or restart. Safe to call often and from several processes. */
+export async function sweepEvaluations(): Promise<number> {
+  await pool.query(
+    `UPDATE evaluations SET status = 'pending'
+      WHERE status = 'running' AND started_at < now() - make_interval(mins => $1)`,
+    [STALE_MINUTES],
+  );
+  // Submissions that never got an evaluation row (e.g. created before migration 003 by a crashed request).
+  await pool.query(
+    `INSERT INTO evaluations (submission_id, status, model, prompt_version)
+     SELECT s.id, 'pending', $1, $2 FROM submissions s
+      WHERE NOT EXISTS (SELECT 1 FROM evaluations e WHERE e.submission_id = s.id)
+     ON CONFLICT (submission_id) DO NOTHING`,
+    [getLlm().model, EVALUATION_PROMPT_VERSION],
+  );
+  const { rows } = await pool.query(
+    `SELECT submission_id FROM evaluations WHERE status = 'pending' ORDER BY created_at LIMIT 25`,
+  );
+  rows.forEach((r) => kickEvaluation(r.submission_id));
+  return rows.length;
 }

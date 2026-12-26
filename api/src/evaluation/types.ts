@@ -22,6 +22,7 @@ export interface EvaluationResult {
   model: string;
   promptVersion: string;
   criteria: CriterionResult[];
-  total: number | null; // weighted 1-5 over 'ok' criteria only; null if none are ok
+  total: number | null; // weighted 1-5; null unless EVERY criterion is 'ok'
+  scoredWeight: number; // 0-100: share of rubric weight with a verified AI score
   injectionSuspected: boolean;
 }

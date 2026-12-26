@@ -4,11 +4,28 @@ import { Client } from 'pg';
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', '..', 'migrations');
 
+/**
+ * Candidates answer in any language. A non-UTF-8 database (createdb on Windows defaults to WIN1252) can't store
+ * Japanese, Arabic, Hindi or even an emoji, and their submit would fail with a 500. Refuse to run on one.
+ */
+async function assertUtf8(client: Client): Promise<void> {
+  const { rows } = await client.query('SHOW server_encoding');
+  const enc = String(rows[0].server_encoding).toUpperCase();
+  if (enc !== 'UTF8') {
+    const db = (await client.query('SELECT current_database() AS d')).rows[0].d;
+    throw new Error(
+      `Database "${db}" uses ${enc} encoding, so answers in many languages can't be stored. ` +
+        `Recreate it as UTF-8: createdb -E UTF8 -T template0 ${db}`,
+    );
+  }
+}
+
 /** Applies any not-yet-applied .sql files. Returns the names it applied. */
 export async function runMigrations(connectionString: string): Promise<string[]> {
   const client = new Client({ connectionString });
   await client.connect();
   try {
+    await assertUtf8(client);
     await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
