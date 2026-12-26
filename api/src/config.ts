@@ -53,6 +53,11 @@ export const config = {
   llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
   isTest: process.env.NODE_ENV === 'test',
   isProduction,
+  // Email: Resend when a key is set; otherwise logged to the console in development (see src/email).
+  resendApiKey: process.env.RESEND_API_KEY || '',
+  emailFrom: process.env.EMAIL_FROM || 'ProofHire <onboarding@resend.dev>',
+  // An invite link that is never opened stops working after this many days (a started session is unaffected).
+  inviteExpiryDays: 14,
   // Candidates get this many extra seconds after the deadline (network latency etc.).
   submitGraceSeconds: 30,
 };

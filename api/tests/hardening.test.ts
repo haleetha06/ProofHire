@@ -114,3 +114,166 @@ describe('B4: EVAL_CONCURRENCY is a limit across ALL API servers, not per server
     expect(completed + outcomes.filter((o) => o === 'deferred').length).toBe(12);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+import { setEmailForTests, EmailMessage } from '../src/email';
+
+describe('invite links: expiry, revoke, resend', () => {
+  const inviteRow = async (id: string) =>
+    (await pool.query('SELECT expires_at, revoked_at, token_hash FROM invites WHERE id = $1', [id])).rows[0];
+
+  it('a new link expires after 14 days by default (custom expiry allowed)', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const a = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'A', email: 'a@x.dev' });
+    const days = (new Date(a.body.expires_at).getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(13.9);
+    expect(days).toBeLessThan(14.1);
+    const b = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'B', email: 'b@x.dev', expires_in_days: 3 });
+    expect((new Date(b.body.expires_at).getTime() - Date.now()) / 86_400_000).toBeLessThan(3.1);
+    expect((await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'C', email: 'c@x.dev', expires_in_days: 0 })).status).toBe(400);
+  });
+
+  it('an expired, unopened link cannot be started', async () => {
+    const { auth } = await newRecruiter();
+    const { token, inviteId } = await createInvite(auth);
+    await pool.query(`UPDATE invites SET expires_at = now() - interval '1 minute' WHERE id = $1`, [inviteId]);
+    expect((await request(app).get(`/public/a/${token}`)).body.state).toBe('link_expired');
+    const start = await request(app).post(`/public/a/${token}/start`);
+    expect(start.status).toBe(410);
+    expect(start.body.error).toMatch(/expired/);
+  });
+
+  it('expiry does not cut off a candidate who already started (their deadline governs)', async () => {
+    const { auth } = await newRecruiter();
+    const { token, inviteId } = await createInvite(auth);
+    await request(app).post(`/public/a/${token}/start`);
+    await pool.query(`UPDATE invites SET expires_at = now() - interval '1 minute' WHERE id = $1`, [inviteId]);
+    expect((await request(app).put(`/public/a/${token}/draft`).send({ text: 'still working' })).status).toBe(200);
+    expect((await request(app).post(`/public/a/${token}/submit`).send({ answer: 'I would add a cache and load tests.' })).status).toBe(201);
+  });
+
+  it('revoking stops the link: no start, no saving, no submit, and no auto-submit of the draft', async () => {
+    const { auth } = await newRecruiter();
+    const { token, inviteId } = await createInvite(auth);
+    await request(app).post(`/public/a/${token}/start`);
+    await request(app).put(`/public/a/${token}/draft`).send({ text: 'a draft that must not be auto-submitted' });
+    const r = await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', auth);
+    expect(r.status).toBe(200);
+    expect(r.body.revoked_at).toBeTruthy();
+
+    expect((await request(app).get(`/public/a/${token}`)).body.state).toBe('revoked');
+    expect((await request(app).put(`/public/a/${token}/draft`).send({ text: 'x' })).status).toBe(409);
+    expect((await request(app).post(`/public/a/${token}/submit`).send({ answer: 'late answer' })).status).toBe(410);
+    await pool.query(`UPDATE invites SET deadline = now() - interval '1 hour' WHERE id = $1`, [inviteId]);
+    await request(app).get(`/public/a/${token}`); // would trigger auto-submit
+    expect((await pool.query('SELECT count(*)::int AS n FROM submissions')).rows[0].n).toBe(0);
+  });
+
+  it('cannot revoke after a submission (the answer stays on record), and other recruiters get 404', async () => {
+    const { auth } = await newRecruiter();
+    const { token, inviteId } = await createInvite(auth);
+    await request(app).post(`/public/a/${token}/start`);
+    await request(app).post(`/public/a/${token}/submit`).send({ answer: 'I would add a cache and load tests.' });
+    expect((await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', auth)).status).toBe(409);
+    const other = await newRecruiter();
+    expect((await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', other.auth)).status).toBe(404);
+    expect((await request(app).post(`/invites/${inviteId}/resend`).set('Authorization', other.auth)).status).toBe(404);
+  });
+
+  it('resend issues a NEW link: the old one dies, the new one works, revocation and expiry are reset', async () => {
+    const { auth } = await newRecruiter();
+    const { token: oldToken, inviteId } = await createInvite(auth);
+    await request(app).post(`/invites/${inviteId}/revoke`).set('Authorization', auth);
+    await pool.query(`UPDATE invites SET expires_at = now() - interval '1 day' WHERE id = $1`, [inviteId]);
+
+    const res = await request(app).post(`/invites/${inviteId}/resend`).set('Authorization', auth).send({ expires_in_days: 7 });
+    expect(res.status).toBe(200);
+    const newToken = res.body.link.split('/a/')[1];
+    expect(newToken).not.toBe(oldToken);
+    expect((await request(app).get(`/public/a/${oldToken}`)).status).toBe(404);
+    expect((await request(app).get(`/public/a/${newToken}`)).body.state).toBe('not_started');
+    const row = await inviteRow(inviteId);
+    expect(row.revoked_at).toBeNull();
+    expect(new Date(row.expires_at).getTime()).toBeGreaterThan(Date.now() + 6.9 * 86_400_000);
+  });
+
+  it('resend is refused once the candidate has started (it would lock them out mid-task)', async () => {
+    const { auth } = await newRecruiter();
+    const { token, inviteId } = await createInvite(auth);
+    await request(app).post(`/public/a/${token}/start`);
+    const res = await request(app).post(`/invites/${inviteId}/resend`).set('Authorization', auth);
+    expect(res.status).toBe(409);
+    expect((await request(app).get(`/public/a/${token}`)).body.state).toBe('in_progress');
+  });
+});
+
+describe('invite emails', () => {
+  let outbox: EmailMessage[] = [];
+  afterEach(() => setEmailForTests(undefined));
+  const capture = (fail = false) => {
+    outbox = [];
+    setEmailForTests({
+      name: 'test',
+      send: async (m) => {
+        if (fail) throw new Error('provider down');
+        outbox.push(m);
+        return 'sent';
+      },
+    });
+  };
+
+  it('emails the candidate their personal link, and logs the delivery WITHOUT storing the link', async () => {
+    capture();
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const res = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'Rosa <b>', email: 'rosa@x.dev' });
+    expect(res.body.email).toEqual({ status: 'sent' });
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].to).toBe('rosa@x.dev');
+    expect(outbox[0].text).toContain(res.body.link);
+    expect(outbox[0].html).toContain('Rosa &lt;b&gt;'); // names are escaped in HTML
+    expect(outbox[0].html).not.toContain('<b>');
+
+    const log = (await pool.query('SELECT * FROM email_log')).rows;
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ kind: 'invite', to_email: 'rosa@x.dev', status: 'sent', provider: 'test' });
+    expect(JSON.stringify(log)).not.toContain(res.body.link.split('/a/')[1]); // the secret token is never stored
+
+    const list = (await request(app).get(`/jobs/${jobId}/invites`).set('Authorization', auth)).body;
+    expect(list[0].email_status).toBe('sent');
+  });
+
+  it('send_email: false skips the email; a provider failure still returns the link', async () => {
+    capture();
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const skipped = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'A', email: 'a@x.dev', send_email: false });
+    expect(skipped.body.email).toEqual({ status: 'skipped' });
+    expect(outbox).toHaveLength(0);
+
+    capture(true);
+    const failed = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'B', email: 'b@x.dev' });
+    expect(failed.status).toBe(201);
+    expect(failed.body.link).toBeTruthy();
+    expect(failed.body.email.status).toBe('failed');
+    expect((await pool.query(`SELECT status FROM email_log`)).rows).toEqual([{ status: 'failed' }]);
+  });
+
+  it('without an email provider, the recruiter is told to send the link themselves', async () => {
+    setEmailForTests(null);
+    const { auth } = await newRecruiter();
+    const jobId = await createApprovedJob(auth);
+    const res = await request(app).post(`/jobs/${jobId}/invites`).set('Authorization', auth).send({ name: 'A', email: 'a@x.dev' });
+    expect(res.body.email).toEqual({ status: 'not_configured' });
+  });
+
+  it('resend emails the NEW link', async () => {
+    capture();
+    const { auth } = await newRecruiter();
+    const { inviteId } = await createInvite(auth);
+    const res = await request(app).post(`/invites/${inviteId}/resend`).set('Authorization', auth);
+    expect(outbox.at(-1)!.text).toContain(res.body.link);
+    expect((await pool.query(`SELECT kind FROM email_log ORDER BY created_at DESC LIMIT 1`)).rows[0].kind).toBe('resend');
+  });
+});

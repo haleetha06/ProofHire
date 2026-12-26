@@ -27,6 +27,7 @@ export async function autoSubmitExpired(scope: Scope): Promise<string[]> {
          JOIN assessments a ON a.id = i.assessment_id
         WHERE ${filter}
           AND i.started_at IS NOT NULL
+          AND i.revoked_at IS NULL -- the recruiter withdrew this invite
           AND now() > i.deadline + $1::interval
           AND btrim(COALESCE(i.draft_text, '')) <> ''
        ON CONFLICT (invite_id) DO NOTHING

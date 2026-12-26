@@ -6,7 +6,7 @@ import { api, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
 
 type View = {
-  state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
+  state: 'not_started' | 'in_progress' | 'submitted' | 'expired' | 'revoked' | 'link_expired';
   task: { title: string; time_limit_minutes: number; instructions: string | null };
   deadline: string | null;
   server_now: string;
@@ -183,6 +183,12 @@ export default function CandidatePage() {
 
       {view.state === 'expired' && (
         <div className="card"><p>The time limit for this assessment has passed and no answer was saved, so there is nothing to submit.</p></div>
+      )}
+      {view.state === 'revoked' && (
+        <div className="card"><p>This invite was withdrawn by the recruiter, so this link no longer works. If you think this is a mistake, contact them directly.</p></div>
+      )}
+      {view.state === 'link_expired' && (
+        <div className="card"><p>This invite link has expired because it wasn&apos;t opened in time. Ask the recruiter to send you a new one.</p></div>
       )}
     </div>
   );

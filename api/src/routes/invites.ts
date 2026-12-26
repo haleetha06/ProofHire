@@ -1,4 +1,5 @@
-// Recruiter side of invites: create an invite link for a candidate, list invites, set final decision.
+// Recruiter side of invites: create (and optionally email) an invite link, list invites, revoke or resend a link,
+// and set the final decision. Links expire if never opened; the raw token is never stored, only its hash.
 import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -8,15 +9,73 @@ import { recruiterId } from '../middleware/auth';
 import { getOwnedJob, idParam } from '../db/ownership';
 import { config } from '../config';
 import { autoSubmitExpired } from '../session/autosubmit';
+import { getEmail, inviteEmail } from '../email';
 
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+const delivery = {
+  // How long an unopened link stays valid. A session that has started is governed by its own deadline instead.
+  expires_in_days: z.number().int().min(1).max(60).default(config.inviteExpiryDays),
+  // Email the link to the candidate (when email is set up). The link is always returned to the recruiter too.
+  send_email: z.boolean().default(true),
+};
 const inviteBody = z.object({
   name: z.string().trim().min(1).max(200),
   email: z.string().trim().toLowerCase().email().max(254),
+  ...delivery,
 });
+const resendBody = z.object(delivery);
+
+const newToken = () => crypto.randomBytes(32).toString('base64url'); // 256 bits of randomness
+const linkFor = (token: string) => `${config.webOrigin}/a/${token}`;
+
+type EmailOutcome = { status: 'sent' | 'logged' | 'failed' | 'not_configured' | 'skipped'; error?: string };
+
+/** Emails the link (if asked and possible) and records the attempt. Never stores the link itself. */
+async function deliver(inviteId: string, link: string, kind: 'invite' | 'resend', sendEmail: boolean): Promise<EmailOutcome> {
+  if (!sendEmail) return { status: 'skipped' };
+  const sender = getEmail();
+  if (!sender) return { status: 'not_configured' };
+  const { rows } = await pool.query(
+    `SELECT c.name, c.email, j.title, a.time_limit_minutes, i.expires_at
+       FROM invites i JOIN candidates c ON c.id = i.candidate_id
+       JOIN assessments a ON a.id = i.assessment_id JOIN jobs j ON j.id = a.job_id
+      WHERE i.id = $1`,
+    [inviteId],
+  );
+  const r = rows[0];
+  const message = inviteEmail({ name: r.name, jobTitle: r.title, link, minutes: r.time_limit_minutes, expiresAt: r.expires_at });
+  let outcome: EmailOutcome;
+  try {
+    outcome = { status: await sender.send({ to: r.email, ...message }) };
+  } catch (err) {
+    console.error(`Invite email to invite ${inviteId} failed:`, (err as Error).message);
+    outcome = { status: 'failed', error: 'The email could not be sent. Copy the link and send it yourself.' };
+  }
+  await pool.query(
+    `INSERT INTO email_log (invite_id, kind, to_email, status, provider, error) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [inviteId, kind, r.email, outcome.status, sender.name, outcome.error ?? null],
+  );
+  return outcome;
+}
+
+/** Loads an invite the recruiter owns (404 otherwise), locked for update when a transaction is given. */
+async function ownedInviteForUpdate(db: Pick<typeof pool, 'query'>, inviteId: string, rid: string) {
+  const { rows } = await db.query(
+    `SELECT i.id, i.started_at, i.revoked_at, (s.id IS NOT NULL) AS submitted
+       FROM invites i
+       JOIN assessments a ON a.id = i.assessment_id
+       JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN submissions s ON s.invite_id = i.id
+      WHERE i.id = $1 AND j.recruiter_id = $2
+      FOR UPDATE OF i`,
+    [inviteId, rid],
+  );
+  if (!rows[0]) throw notFound();
+  return rows[0];
+}
 
 export const invitesRouter = Router();
 
@@ -24,9 +83,9 @@ export const invitesRouter = Router();
 invitesRouter.post('/jobs/:id/invites', async (req, res) => {
   const rid = recruiterId(req);
   const job = await getOwnedJob(rid, idParam(req.params.id));
-  const { name, email } = inviteBody.parse(req.body);
+  const { name, email, expires_in_days, send_email } = inviteBody.parse(req.body);
 
-  const token = crypto.randomBytes(32).toString('base64url'); // 256 bits of randomness
+  const token = newToken();
   const result = await withTransaction(async (db) => {
     const a = await db.query('SELECT id, status FROM assessments WHERE job_id = $1', [job.id]);
     if (a.rows[0]?.status !== 'approved') throw new HttpError(409, 'Approve the assessment before inviting candidates');
@@ -51,15 +110,19 @@ invitesRouter.post('/jobs/:id/invites', async (req, res) => {
     if (dup.rows[0]) throw new HttpError(409, `${email} has already been invited to this job`);
 
     const inv = await db.query(
-      'INSERT INTO invites (assessment_id, candidate_id, token_hash) VALUES ($1, $2, $3) RETURNING id, created_at',
-      [a.rows[0].id, candidateId, hashToken(token)],
+      `INSERT INTO invites (assessment_id, candidate_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, now() + make_interval(days => $4)) RETURNING id, created_at, expires_at`,
+      [a.rows[0].id, candidateId, hashToken(token), expires_in_days],
     );
     return inv.rows[0];
   });
 
+  const link = linkFor(token);
   res.status(201).json({
     invite_id: result.id,
-    link: `${config.webOrigin}/a/${token}`,
+    link,
+    expires_at: result.expires_at,
+    email: await deliver(result.id, link, 'invite', send_email),
     note: 'Copy this link now. It cannot be shown again.',
   });
 });
@@ -70,9 +133,15 @@ invitesRouter.get('/jobs/:id/invites', async (req, res) => {
   await autoSubmitExpired({ jobId: job.id });
   const { rows } = await pool.query(
     `SELECT i.id, c.name, c.email, i.created_at, i.started_at, i.deadline, i.final_status,
+            i.expires_at, i.revoked_at,
             s.submitted_at, COALESCE(s.auto_submitted, false) AS auto_submitted,
-            (s.id IS NULL AND i.deadline IS NOT NULL AND now() > i.deadline + $2::interval) AS expired
+            (s.id IS NULL AND i.deadline IS NOT NULL AND now() > i.deadline + $2::interval) AS expired,
+            (i.started_at IS NULL AND i.expires_at IS NOT NULL AND now() > i.expires_at) AS link_expired,
+            e.status AS email_status, e.created_at AS emailed_at
        FROM invites i
+       LEFT JOIN LATERAL (
+         SELECT status, created_at FROM email_log WHERE invite_id = i.id ORDER BY created_at DESC LIMIT 1
+       ) e ON true
        JOIN assessments a ON a.id = i.assessment_id
        JOIN candidates c ON c.id = i.candidate_id
        LEFT JOIN submissions s ON s.invite_id = i.id
@@ -81,6 +150,48 @@ invitesRouter.get('/jobs/:id/invites', async (req, res) => {
     [job.id, `${config.submitGraceSeconds} seconds`],
   );
   res.json(rows);
+});
+
+// POST /invites/:id/revoke -> the link stops working (unless the candidate already submitted).
+invitesRouter.post('/invites/:id/revoke', async (req, res) => {
+  const rid = recruiterId(req);
+  const row = await withTransaction(async (db) => {
+    const inv = await ownedInviteForUpdate(db, idParam(req.params.id), rid);
+    if (inv.submitted) throw new HttpError(409, 'This candidate has already submitted; their answer stays on record');
+    const { rows } = await db.query(
+      'UPDATE invites SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 RETURNING id, revoked_at',
+      [inv.id],
+    );
+    return rows[0];
+  });
+  res.json(row);
+});
+
+// POST /invites/:id/resend -> a NEW link (the old one stops working), new expiry, emailed again if asked.
+// Not allowed once the candidate has started: changing the link mid-session would lock them out.
+invitesRouter.post('/invites/:id/resend', async (req, res) => {
+  const rid = recruiterId(req);
+  const { expires_in_days, send_email } = resendBody.parse(req.body ?? {});
+  const token = newToken();
+  const row = await withTransaction(async (db) => {
+    const inv = await ownedInviteForUpdate(db, idParam(req.params.id), rid);
+    if (inv.submitted) throw new HttpError(409, 'This candidate has already submitted');
+    if (inv.started_at) throw new HttpError(409, 'The candidate has already started; their link keeps working until their time is up');
+    const { rows } = await db.query(
+      `UPDATE invites SET token_hash = $2, revoked_at = NULL, expires_at = now() + make_interval(days => $3)
+        WHERE id = $1 RETURNING id, expires_at`,
+      [inv.id, hashToken(token), expires_in_days],
+    );
+    return rows[0];
+  });
+  const link = linkFor(token);
+  res.json({
+    invite_id: row.id,
+    link,
+    expires_at: row.expires_at,
+    email: await deliver(row.id, link, 'resend', send_email),
+    note: 'This is a new link; the previous one no longer works. Copy it now. It cannot be shown again.',
+  });
 });
 
 // PATCH /invites/:id/decision -> the ONLY way a final status is ever set. No automatic decisions.
