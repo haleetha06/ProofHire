@@ -17,7 +17,7 @@ async function sweep() {
 }
 
 if (config.isProduction && !config.trustProxy) {
-  console.warn('TRUST_PROXY is not set. If this API runs behind a proxy or load balancer, login rate limits will treat all users as one IP. Set TRUST_PROXY=1.');
+  console.warn('TRUST_PROXY is not set. If a load balancer sits in front of this API, set TRUST_PROXY=1 so per-IP flood limits see client IPs (login limits are per account and unaffected).');
 }
 
 const server = createApp().listen(config.port, () => {

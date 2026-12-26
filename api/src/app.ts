@@ -18,7 +18,8 @@ export function createApp() {
   // every user shares the proxy's IP and one rate-limit bucket: 20 logins would lock out the whole site.
   if (config.trustProxy) app.set('trust proxy', config.trustProxy);
   app.use(helmet());
-  app.use(cors({ origin: config.webOrigin }));
+  // credentials: the web app may call the API directly (not through its /api proxy) and must send the cookie.
+  app.use(cors({ origin: config.webOrigin, credentials: true, allowedHeaders: ['Content-Type', 'Authorization', 'X-ProofHire-CSRF'] }));
   app.use(express.json({ limit: '200kb' }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));

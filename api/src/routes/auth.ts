@@ -1,11 +1,14 @@
-// POST /auth/register and POST /auth/login. Passwords are hashed with bcrypt (never stored in plain text).
+// POST /auth/register, /auth/login, /auth/logout and GET /auth/me. Passwords are hashed with bcrypt.
+// Browsers get an httpOnly session cookie (see middleware/auth.ts). API clients add ?mode=bearer to receive a token
+// in the body instead of a cookie.
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { pool } from '../db/pool';
 import { HttpError } from '../errors';
-import { signToken } from '../middleware/auth';
+import { Request, Response } from 'express';
+import { clearSessionCookie, recruiterId, requireAuth, setSessionCookie, signToken } from '../middleware/auth';
 import { config } from '../config';
 
 const credentials = z.object({
@@ -15,10 +18,53 @@ const credentials = z.object({
 
 export const authRouter = Router();
 
-// Basic brute-force protection: 20 requests / 15 min per IP (relaxed in tests).
+// Brute-force protection, keyed on the ACCOUNT (email) rather than only the IP. The web app reaches this API through
+// its /api proxy, which doesn't forward the client IP, so a per-IP limit there would make every recruiter share one
+// bucket and one person's typos could lock out the whole site. Only failed attempts count. A loose per-IP cap stays
+// as a flood guard (it also limits account creation).
+export function authRateLimiters(opts: { failuresPerAccount: number; perIp: number }) {
+  const common = { windowMs: 15 * 60 * 1000, standardHeaders: true as const, legacyHeaders: false, skipSuccessfulRequests: true };
+  return [
+    rateLimit({
+      ...common,
+      limit: opts.failuresPerAccount,
+      skip: (req) => req.method !== 'POST' || !req.path.startsWith('/login'),
+      keyGenerator: (req) => {
+        const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 254) : '';
+        return email ? `acct:${email}` : `ip:${ipKeyGenerator(req.ip ?? '')}`;
+      },
+      message: { error: 'Too many failed login attempts for this account. Try again in 15 minutes.' },
+    }),
+    rateLimit({ ...common, limit: opts.perIp }),
+  ];
+}
+
 authRouter.use(
-  rateLimit({ windowMs: 15 * 60 * 1000, limit: config.isTest ? 1000 : 20, standardHeaders: true, legacyHeaders: false }),
+  ...authRateLimiters(config.isTest ? { failuresPerAccount: 1000, perIp: 10_000 } : { failuresPerAccount: 10, perIp: 300 }),
 );
+
+function startSession(req: Request, res: Response, status: number, recruiter: { id: string; email: string }) {
+  if (req.query.mode === 'bearer') {
+    res.status(status).json({ token: signToken(recruiter.id), recruiter });
+    return;
+  }
+  setSessionCookie(res, recruiter.id);
+  res.status(status).json({ recruiter });
+}
+
+authRouter.post('/logout', (_req, res) => {
+  clearSessionCookie(res);
+  res.status(204).end();
+});
+
+authRouter.get('/me', requireAuth, async (req, res) => {
+  const { rows } = await pool.query('SELECT id, email FROM recruiters WHERE id = $1', [recruiterId(req)]);
+  if (!rows[0]) {
+    clearSessionCookie(res);
+    throw new HttpError(401, 'Unauthorized');
+  }
+  res.json({ recruiter: rows[0] });
+});
 
 authRouter.post('/register', async (req, res) => {
   const { email, password } = credentials.parse(req.body);
@@ -28,7 +74,7 @@ authRouter.post('/register', async (req, res) => {
       'INSERT INTO recruiters (email, password_hash) VALUES ($1, $2) RETURNING id, email',
       [email, hash],
     );
-    res.status(201).json({ token: signToken(rows[0].id), recruiter: rows[0] });
+    startSession(req, res, 201, rows[0]);
   } catch (err: any) {
     if (err.code === '23505') throw new HttpError(409, 'Email already registered');
     throw err;
@@ -45,5 +91,5 @@ authRouter.post('/login', async (req, res) => {
   // Same error for "no such user" and "wrong password" so attackers can't enumerate emails.
   const ok = user ? await bcrypt.compare(password, user.password_hash) : false;
   if (!ok) throw new HttpError(401, 'Invalid email or password');
-  res.json({ token: signToken(user.id), recruiter: { id: user.id, email: user.email } });
+  startSession(req, res, 200, { id: user.id, email: user.email });
 });

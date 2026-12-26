@@ -105,7 +105,7 @@ async function main() {
   const app = createApp();
   const report: any = { personas: {}, cohort: {}, mia: {}, provider: stats };
 
-  const reg = await request(app).post('/auth/register').send({ email: 'rhea@bootcamp.dev', password: 'password123' });
+  const reg = await request(app).post('/auth/register?mode=bearer').send({ email: 'rhea@bootcamp.dev', password: 'password123' });
   const auth = `Bearer ${reg.body.token}`;
   const job = await request(app).post('/jobs').set('Authorization', auth)
     .send({ title: 'ML Platform Engineer', description: 'Ship reliable ML and LLM features: caching, queues, evals and monitoring.' });

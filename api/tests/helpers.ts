@@ -19,7 +19,7 @@ let counter = 0;
 /** Registers a fresh recruiter and returns an Authorization header value. */
 export async function newRecruiter(): Promise<{ auth: string; email: string }> {
   const email = `r${Date.now()}_${counter++}@test.dev`;
-  const res = await request(app).post('/auth/register').send({ email, password: 'password123' });
+  const res = await request(app).post('/auth/register?mode=bearer').send({ email, password: 'password123' });
   if (res.status !== 201) throw new Error(`register failed: ${res.status} ${JSON.stringify(res.body)}`);
   return { auth: `Bearer ${res.body.token}`, email };
 }

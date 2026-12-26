@@ -111,7 +111,7 @@ async function main() {
   const report: any = { label: LABEL, personas: {}, recruiter: {} };
 
   // Recruiter Priya sets up a job
-  const reg = await request(app).post('/auth/register').send({ email: 'priya@acme.dev', password: 'password123' });
+  const reg = await request(app).post('/auth/register?mode=bearer').send({ email: 'priya@acme.dev', password: 'password123' });
   const auth = `Bearer ${reg.body.token}`;
   const job = await request(app).post('/jobs').set('Authorization', auth)
     .send({ title: 'LLM Application Engineer', description: 'Build reliable LLM-backed product features with APIs, caching and evals.' });
@@ -174,7 +174,7 @@ async function main() {
   for (const [k, o] of Object.entries(report.personas) as any) if (o.position_on_page === undefined) o.recruiter_sees = 'NOTHING (no submission)';
 
   // Marcus from another company snoops
-  const m = await request(app).post('/auth/register').send({ email: 'marcus@globex.dev', password: 'password123' });
+  const m = await request(app).post('/auth/register?mode=bearer').send({ email: 'marcus@globex.dev', password: 'password123' });
   const mAuth = `Bearer ${m.body.token}`;
   const snoop = await Promise.all([
     request(app).get(`/jobs/${jobId}`).set('Authorization', mAuth),
