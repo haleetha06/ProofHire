@@ -346,3 +346,24 @@ describe('audit trail: every human action is recorded, append-only', () => {
     expect((await pool.query('SELECT count(*)::int AS n FROM audit_events')).rows[0].n).toBe(0);
   });
 });
+
+describe('rubric editing: recruiters can add and remove criteria (3-5)', () => {
+  const { createJob } = require('./helpers');
+  const anchors = { '1': 'none', '2': 'weak', '3': 'ok', '4': 'good', '5': 'excellent' };
+  const crit = (name: string, weight: number) => ({ name, weight, anchors });
+
+  it('saves a 5-criterion rubric and refuses 2 or 6', async () => {
+    const { auth } = await newRecruiter();
+    const jobId = await createJob(auth);
+    const gen = await request(app).post(`/jobs/${jobId}/assessment/generate`).set('Authorization', auth);
+    const base = { skills: gen.body.skills, task: gen.body.task };
+    const five = [crit('A', 20), crit('B', 20), crit('C', 20), crit('D', 20), crit('E', 20)];
+    const ok = await request(app).put(`/jobs/${jobId}/assessment`).set('Authorization', auth).send({ ...base, rubric: five });
+    expect(ok.status).toBe(200);
+    expect(ok.body.rubric).toHaveLength(5);
+    expect((await request(app).put(`/jobs/${jobId}/assessment`).set('Authorization', auth)
+      .send({ ...base, rubric: [crit('A', 50), crit('B', 50)] })).status).toBe(400);
+    expect((await request(app).put(`/jobs/${jobId}/assessment`).set('Authorization', auth)
+      .send({ ...base, rubric: [...five.map((c) => ({ ...c, weight: 15 })), crit('F', 25)] })).status).toBe(400);
+  });
+});

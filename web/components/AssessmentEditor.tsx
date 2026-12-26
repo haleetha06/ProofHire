@@ -2,8 +2,9 @@
 // Shows the AI-generated assessment. Drafts are editable; approved assessments are read-only.
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { addCriterion, balanceWeights, LEVELS, MAX_CRITERIA, MIN_CRITERIA, removeCriterion, type Criterion } from '@/lib/rubric';
 
-export type Criterion = { name: string; weight: number; anchors: Record<'1' | '2' | '3' | '4' | '5', string> };
+export type { Criterion };
 export type Assessment = {
   id: string;
   status: 'draft' | 'approved';
@@ -14,7 +15,6 @@ export type Assessment = {
   prompt_version: string;
 };
 
-const LEVELS = ['1', '2', '3', '4', '5'] as const;
 
 export default function AssessmentEditor({ jobId, onChange }: { jobId: string; onChange?: (a: Assessment | null) => void }) {
   const [assessment, setAssessment] = useState<Assessment | null>(null);
@@ -89,6 +89,7 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
   const setTask = (patch: Partial<Assessment['task']>) => setDraft({ ...draft, task: { ...draft.task, ...patch } });
   const setCriterion = (i: number, patch: Partial<Criterion>) =>
     setDraft({ ...draft, rubric: draft.rubric.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const setRubric = (rubric: Criterion[]) => setDraft({ ...draft, rubric });
 
   return (
     <div className="card">
@@ -135,6 +136,16 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
         Rubric{' '}
         <span className={`badge ${weightTotal === 100 ? 'ok' : 'bad'}`}>weights total {weightTotal}/100</span>
       </h3>
+      {!readOnly && (
+        <p className="muted">
+          {MIN_CRITERIA}–{MAX_CRITERIA} criteria. Weights must add up to 100.{' '}
+          {weightTotal !== 100 && (
+            <button type="button" className="secondary" onClick={() => setRubric(draft.rubric.map((c, i) => ({ ...c, weight: balanceWeights(draft.rubric.map((x) => x.weight))[i] })))}>
+              Balance weights to 100
+            </button>
+          )}
+        </p>
+      )}
       {draft.rubric.map((c, i) => (
         <div key={i} className="card">
           <div className="row">
@@ -142,6 +153,20 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
               <label htmlFor={`cn${i}`}>Criterion</label>
               <input id={`cn${i}`} disabled={readOnly} value={c.name} onChange={(e) => setCriterion(i, { name: e.target.value })} />
             </div>
+            {!readOnly && (
+              <div style={{ flex: 0, alignSelf: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={draft.rubric.length <= MIN_CRITERIA}
+                  title={draft.rubric.length <= MIN_CRITERIA ? `A rubric needs at least ${MIN_CRITERIA} criteria` : 'Remove this criterion'}
+                  aria-label={`Remove criterion ${c.name || i + 1}`}
+                  onClick={() => setRubric(removeCriterion(draft.rubric, i))}
+                >
+                  Remove
+                </button>
+              </div>
+            )}
             <div>
               <label htmlFor={`cw${i}`}>Weight</label>
               <input
@@ -168,6 +193,12 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
           ))}
         </div>
       ))}
+
+      {!readOnly && draft.rubric.length < MAX_CRITERIA && (
+        <button type="button" className="secondary" onClick={() => setRubric(addCriterion(draft.rubric))}>
+          + Add criterion
+        </button>
+      )}
 
       {error && <p className="error" role="alert">{error}</p>}
       {saved && <p className="notice">{saved}</p>}
