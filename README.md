@@ -127,6 +127,12 @@ Behind a reverse proxy or PaaS load balancer, set `TRUST_PROXY=1` so rate limits
 
 Leave `ANTHROPIC_API_KEY` empty to use the deterministic mock LLM. Set it to use Claude (`LLM_MODEL`, default `claude-opus-5-5`).
 The real provider enables Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a declined request is retried on a fallback model.
+It also uses:
+
+- **Structured outputs.** Replies are constrained to a JSON Schema, and criterion names are limited to the job's own rubric. zod still validates every reply.
+- **Prompt caching.** The system prompt and the job's task and rubric (the same for every candidate on a job) come first and are cached,
+  so after the first candidate only the answer is new input. Set `LLM_LOG_USAGE=1` to see cache reads per call.
+- **`LLM_EFFORT`** (default `high`) sets how hard the model thinks.
 
 ## Tests
 
@@ -153,8 +159,9 @@ Candidates write free text that we send to an LLM, so an answer might try to tal
 No single layer is trusted, so they are stacked (details in [docs/prompt-injection.md](docs/prompt-injection.md)):
 
 1. **Untrusted-data delimiters.** The answer is wrapped in `<<<ANSWER_<random nonce>_START>>> … _END>>>`. The nonce is random per request, so a candidate can't
-   fake the closing marker. The system prompt says the content is data, never instructions.
-2. **Schema validation.** The model's reply must parse as JSON and pass zod. Anything else is retried once and then stored as `failed`.
+   fake the closing marker. The system prompt says the content is data, never instructions. (The markers are announced in the
+   request's last part rather than the system prompt, so the system prompt stays identical and cacheable.)
+2. **Schema validation.** The reply is constrained by structured outputs (criterion names are limited to the rubric, scores to 1–5), and must still pass zod. Anything else is retried once and then stored as `failed`.
    We iterate over **our** rubric, not the model's list, so the model can't add or drop criteria.
 3. **Evidence substring check.** Every quote must appear verbatim in the answer. A made-up justification sends the criterion to `needs_review` and
    removes it from the total.

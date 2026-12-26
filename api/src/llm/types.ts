@@ -3,9 +3,24 @@ export type LlmPurpose = 'generate_assessment' | 'evaluate_submission';
 
 export interface LlmRequest {
   purpose: LlmPurpose;
+  /** Must not change between requests of the same kind (no ids, nonces or dates), so it can be cached. */
   system: string;
+  /**
+   * Optional start of the user message that is identical for many requests (e.g. one job's task and rubric,
+   * shared by every candidate). Providers that support prompt caching cache everything up to here.
+   */
+  stablePrefix?: string;
+  /** The part that changes per request (e.g. one candidate's answer). */
   user: string;
+  /**
+   * JSON Schema the reply must match (structured outputs). Only the subset the API accepts: no min/max/length
+   * constraints, additionalProperties: false on every object. Callers still validate the reply with zod.
+   */
+  schema?: Record<string, unknown>;
 }
+
+/** The full user message as the model sees it. */
+export const userText = (req: LlmRequest) => (req.stablePrefix ?? '') + req.user;
 
 export interface LlmProvider {
   /** Stored alongside every AI output so results are traceable. */

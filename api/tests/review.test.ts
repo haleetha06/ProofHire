@@ -6,6 +6,7 @@ import {
 } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { MockProvider } from '../src/llm/mock';
+import { userText } from '../src/llm/types';
 import { publicRateLimiters } from '../src/routes/candidate';
 import { parseTrustProxy } from '../src/config';
 import { config } from '../src/config';
@@ -265,7 +266,7 @@ describe('found by persona testing: answers in any language are stored, graded a
       model: 'ja',
       complete: async (req) => {
         if (req.purpose !== 'evaluate_submission') return mock.complete(req);
-        const rubric = JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
+        const rubric = JSON.parse(userText(req).match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
         return JSON.stringify({
           criteria: rubric.map((c: { name: string }, i: number) => ({ name: c.name, score: 4, evidence: [sentences[i]], reason: 'ok' })),
         });

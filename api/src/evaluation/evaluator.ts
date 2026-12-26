@@ -23,8 +23,8 @@ const llmOutputSchema = z.object({
 });
 
 export async function evaluate(llm: LlmProvider, input: EvaluationInput): Promise<EvaluationResult> {
-  const { system, user } = buildEvaluationPrompt(input);
-  const output = await callJson(llm, { purpose: 'evaluate_submission', system, user }, llmOutputSchema);
+  const { system, stablePrefix, user, schema } = buildEvaluationPrompt(input);
+  const output = await callJson(llm, { purpose: 'evaluate_submission', system, stablePrefix, user, schema }, llmOutputSchema);
 
   const injectionSuspected = looksLikeInjection(input.answer) || output.grader_manipulation;
   const byName = new Map(output.criteria.map((c) => [c.name.trim().toLowerCase(), c]));

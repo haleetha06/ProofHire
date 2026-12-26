@@ -40,6 +40,13 @@ function evalConcurrency(): number {
   return n;
 }
 
+function parseEffort(v: string | undefined): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  const ok = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  if (!v) return 'high';
+  if ((ok as readonly string[]).includes(v)) return v as (typeof ok)[number];
+  throw new Error(`LLM_EFFORT must be one of ${ok.join(', ')}`);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: required('DATABASE_URL'),
@@ -51,6 +58,7 @@ export const config = {
   webOrigin: process.env.WEB_ORIGIN ?? 'http://localhost:3000',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
+  llmEffort: parseEffort(process.env.LLM_EFFORT),
   isTest: process.env.NODE_ENV === 'test',
   isProduction,
   // Email: Resend when a key is set; otherwise logged to the console in development (see src/email).

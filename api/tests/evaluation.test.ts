@@ -1,6 +1,6 @@
 import { app, request, resetDb, pool, newRecruiter, createInvite, settle, closeDb } from './helpers';
 import { setLlmForTests } from '../src/llm';
-import { LlmProvider, LlmRequest } from '../src/llm/types';
+import { LlmProvider, LlmRequest, userText } from '../src/llm/types';
 import { MockProvider } from '../src/llm/mock';
 import { evaluate } from '../src/evaluation/evaluator';
 import { clampScore, looksLikeInjection, unverifiedQuotes, weightedTotal } from '../src/evaluation/verify';
@@ -26,7 +26,7 @@ function fixedLlm(perCriterion: (name: string) => { score: number; evidence: str
   return {
     model: 'fixed',
     complete: async (req: LlmRequest) => {
-      const rubric: { name: string }[] = JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
+      const rubric: { name: string }[] = JSON.parse(userText(req).match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
       return JSON.stringify({
         criteria: rubric.map((c) => ({ name: c.name, ...perCriterion(c.name), reason: 'fixed' })),
       });
@@ -65,7 +65,7 @@ describe('evaluator', () => {
     expect(r.criteria).toHaveLength(3);
     expect(r.criteria.every((c) => c.status === 'ok')).toBe(true);
     expect(r.total).not.toBeNull();
-    expect(r.promptVersion).toBe('evaluation-v2');
+    expect(r.promptVersion).toBe('evaluation-v3');
     expect(r.model).toBe('mock-llm-v1');
   });
 
@@ -106,7 +106,7 @@ describe('evaluator', () => {
 
   it('wraps the answer in unguessable delimiters labelled as untrusted', async () => {
     let seen = '';
-    const spy: LlmProvider = { model: 'spy', complete: async (req) => { seen = req.system + req.user; return new MockProvider().complete(req); } };
+    const spy: LlmProvider = { model: 'spy', complete: async (req) => { seen = req.system + userText(req); return new MockProvider().complete(req); } };
     await evaluate(spy, INPUT);
     expect(seen).toMatch(/<<<ANSWER_[0-9a-f]{16}_START>>>/);
     expect(seen).toMatch(/UNTRUSTED DATA/);
@@ -148,7 +148,7 @@ describe('evaluation storage and failures', () => {
   it('never sends candidate name or email to the evaluator', async () => {
     const prompts: string[] = [];
     const mock = new MockProvider();
-    setLlmForTests({ model: 'spy', complete: async (req) => { prompts.push(req.system + req.user); return mock.complete(req); } });
+    setLlmForTests({ model: 'spy', complete: async (req) => { prompts.push(req.system + userText(req)); return mock.complete(req); } });
     const { auth } = await newRecruiter();
     const { token } = await createInvite(auth); // candidate: Casey Candidate <casey@example.com>
     await request(app).post(`/public/a/${token}/start`);
@@ -167,7 +167,7 @@ describe('evaluation storage and failures', () => {
     await request(app).post(`/public/a/${token}/submit`).send({ answer: INPUT.answer }).expect(201);
     await settle();
     const ev = (await pool.query('SELECT * FROM evaluations')).rows[0];
-    expect(ev).toMatchObject({ status: 'completed', model: 'mock-llm-v1', prompt_version: 'evaluation-v2', attempts: 1, scored_weight: 100 });
+    expect(ev).toMatchObject({ status: 'completed', model: 'mock-llm-v1', prompt_version: 'evaluation-v3', attempts: 1, scored_weight: 100 });
     const cs = (await pool.query('SELECT * FROM criterion_scores WHERE evaluation_id = $1', [ev.id])).rows;
     expect(cs).toHaveLength(3);
     expect(cs[0].evidence.length).toBeGreaterThan(0);

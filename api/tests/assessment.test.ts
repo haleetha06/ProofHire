@@ -15,7 +15,7 @@ describe('assessment generation, editing, approval', () => {
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('draft');
     expect(res.body.model).toBe('mock-llm-v1');
-    expect(res.body.prompt_version).toBe('assessment-v1');
+    expect(res.body.prompt_version).toBe('assessment-v2');
     const total = res.body.rubric.reduce((s: number, c: any) => s + c.weight, 0);
     expect(total).toBe(100);
   });
