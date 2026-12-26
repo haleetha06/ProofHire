@@ -27,6 +27,8 @@ type Db = Pick<PoolClient | Pool, 'query'>;
 const STALE_MINUTES = 15;
 /** After this many provider "slow down" errors in a row, it counts as a real failure. A recruiter Retry resets it. */
 export const MAX_TRANSIENT_ATTEMPTS = 5;
+/** Advisory lock id that serializes claims across every API server sharing this database. */
+const CLAIM_LOCK = 4_242_001;
 
 /** Creates the pending evaluation for a submission. Call inside the transaction that inserts the submission. */
 export async function enqueueEvaluation(db: Db, submissionId: string): Promise<void> {
@@ -91,22 +93,45 @@ export function resetThrottle() {
   pausedUntil = 0;
 }
 
+/** Submissions queued or running in THIS process, so repeated sweeps don't queue the same one twice. */
+const queued = new Set<string>();
+
 /** Queues processing in the background (fire and forget). Errors are logged; the row stays recoverable. */
 export function kickEvaluation(submissionId: string): void {
+  if (queued.has(submissionId)) return;
+  queued.add(submissionId);
   const p: Promise<unknown> = (async () => {
     await acquireSlot();
     peakConcurrency = Math.max(peakConcurrency, active);
+    let outcome: Awaited<ReturnType<typeof processEvaluation>> = 'skipped';
     try {
-      const outcome = await processEvaluation(submissionId);
+      outcome = await processEvaluation(submissionId);
       if (outcome === 'completed') onSuccess();
       if (typeof outcome === 'object') onProviderBusy(outcome.retryAfterMs);
     } finally {
+      queued.delete(submissionId);
       releaseSlot();
     }
+    // Finished one: pull the next waiting job right away instead of waiting for the next sweep. Not after a
+    // provider refusal (the cooldown applies) or a deferral (another server is at the shared limit).
+    if (outcome === 'completed' || outcome === 'failed') await pullNext();
   })()
     .catch((err) => console.error(`Evaluation worker crashed for ${submissionId}:`, (err as Error).message))
     .finally(() => inFlight.delete(p));
   inFlight.add(p);
+}
+
+/** Queues the oldest pending evaluations this process isn't already handling, up to its free slots. */
+async function pullNext(): Promise<void> {
+  const free = limit - active - waiting.length;
+  if (free <= 0) return;
+  const { rows } = await pool.query(
+    `SELECT submission_id FROM evaluations
+      WHERE status = 'pending' AND NOT (submission_id = ANY($1::uuid[]))
+      ORDER BY created_at LIMIT $2`,
+    [[...queued], free],
+  );
+  rows.forEach((r) => kickEvaluation(r.submission_id));
 }
 
 /** Waits until every background evaluation started in this process has finished (tests, graceful shutdown). */
@@ -133,17 +158,29 @@ export async function requeueFailed(submissionId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-export async function processEvaluation(submissionId: string): Promise<'completed' | 'failed' | 'skipped' | { requeued: true; retryAfterMs: number }> {
+export async function processEvaluation(submissionId: string): Promise<'completed' | 'failed' | 'skipped' | 'deferred' | { requeued: true; retryAfterMs: number }> {
   const llm = getLlm();
 
-  // Atomic claim. If another worker (or a duplicate kick) got here first, this matches no row.
-  const claim = await pool.query(
-    `UPDATE evaluations
-        SET status = 'running', started_at = now(), attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
-      WHERE submission_id = $1 AND status = 'pending'
-      RETURNING id, attempts, transient_attempts`,
-    [submissionId, llm.model, EVALUATION_PROMPT_VERSION],
-  );
+  // Atomic claim, capped across ALL API servers: the count of running evaluations is checked under a database-wide
+  // advisory lock, so EVAL_CONCURRENCY is a global limit even with several servers (each one's in-memory throttle
+  // only sees itself). If the cap is reached the job stays pending; the next finished job or sweep picks it up.
+  const claim = await withTransaction(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock($1)', [CLAIM_LOCK]);
+    const running = await db.query(
+      `SELECT count(*)::int AS n FROM evaluations
+        WHERE status = 'running' AND started_at > now() - make_interval(mins => $1)`,
+      [STALE_MINUTES],
+    );
+    if (running.rows[0].n >= config.evalConcurrency) return 'full' as const;
+    return db.query(
+      `UPDATE evaluations
+          SET status = 'running', started_at = now(), attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
+        WHERE submission_id = $1 AND status = 'pending'
+        RETURNING id, attempts, transient_attempts`,
+      [submissionId, llm.model, EVALUATION_PROMPT_VERSION],
+    );
+  });
+  if (claim === 'full') return 'deferred';
   if (!claim.rows[0]) return 'skipped';
   const { id: evaluationId, attempts, transient_attempts: transientSoFar } = claim.rows[0];
   // Every later write is conditional on still holding this exact claim.
@@ -205,6 +242,10 @@ export async function processEvaluation(submissionId: string): Promise<'complete
   });
 }
 
+/** Queued per sweep. The in-memory throttle runs them at a safe pace; kicks are de-duplicated, so this only bounds
+ * memory. (It was 25 a minute, so a 200-person backlog took about 8 minutes to drain.) */
+const SWEEP_BATCH = 1000;
+
 /** Recovers work after a crash or restart. Safe to call often and from several processes. */
 export async function sweepEvaluations(): Promise<number> {
   await pool.query(
@@ -221,7 +262,8 @@ export async function sweepEvaluations(): Promise<number> {
     [getLlm().model, EVALUATION_PROMPT_VERSION],
   );
   const { rows } = await pool.query(
-    `SELECT submission_id FROM evaluations WHERE status = 'pending' ORDER BY created_at LIMIT 25`,
+    `SELECT submission_id FROM evaluations WHERE status = 'pending' ORDER BY created_at LIMIT $1`,
+    [SWEEP_BATCH],
   );
   rows.forEach((r) => kickEvaluation(r.submission_id));
   return rows.length;
