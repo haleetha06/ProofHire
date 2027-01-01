@@ -157,7 +157,7 @@ invitesRouter.get('/jobs/:id/invites', async (req, res) => {
   res.json(rows);
 });
 
-// POST /invites/:id/revoke -> the link stops working (unless the candidate already submitted).
+// POST /invites/:id/revoke -> the link stops working (unless the candidate already submitted). Undo with /restore.
 invitesRouter.post('/invites/:id/revoke', async (req, res) => {
   const rid = recruiterId(req);
   const row = await withTransaction(async (db) => {
@@ -175,6 +175,28 @@ invitesRouter.post('/invites/:id/revoke', async (req, res) => {
   res.json(row);
 });
 
+// POST /invites/:id/restore -> undo a revoke. The ORIGINAL link works again and nothing else changes: not the token,
+// not the expiry, and not the deadline of a session that had started (the clock kept running while it was revoked;
+// restoring doesn't add time, so the recruiter can't quietly give one candidate longer than the others).
+invitesRouter.post('/invites/:id/restore', async (req, res) => {
+  const rid = recruiterId(req);
+  const row = await withTransaction(async (db) => {
+    const inv = await ownedInviteForUpdate(db, idParam(req.params.id), rid);
+    if (!inv.revoked_at) throw new HttpError(409, 'This invite is not revoked');
+    if (inv.submitted) throw new HttpError(409, 'This candidate has already submitted');
+    const { rows } = await db.query(
+      `UPDATE invites SET revoked_at = NULL WHERE id = $1 RETURNING id, revoked_at, started_at, deadline, expires_at`,
+      [inv.id],
+    );
+    await recordEvent(db, {
+      jobId: inv.job_id, inviteId: inv.id, actorId: rid, action: 'invite_restored',
+      before: { revoked_at: inv.revoked_at }, after: { revoked_at: null, deadline: rows[0].deadline },
+    });
+    return rows[0];
+  });
+  res.json(row);
+});
+
 // POST /invites/:id/resend -> a NEW link (the old one stops working), new expiry, emailed again if asked.
 // Not allowed once the candidate has started: changing the link mid-session would lock them out.
 invitesRouter.post('/invites/:id/resend', async (req, res) => {
@@ -184,7 +206,13 @@ invitesRouter.post('/invites/:id/resend', async (req, res) => {
   const row = await withTransaction(async (db) => {
     const inv = await ownedInviteForUpdate(db, idParam(req.params.id), rid);
     if (inv.submitted) throw new HttpError(409, 'This candidate has already submitted');
-    if (inv.started_at) throw new HttpError(409, 'The candidate has already started; their link keeps working until their time is up');
+    if (inv.started_at) {
+      // A new link would end a session that is under way, so it's refused. The message must match reality:
+      // after a revoke the current link does NOT keep working (it used to say it did).
+      throw new HttpError(409, inv.revoked_at
+        ? 'The candidate has already started, so a new link would end their session. Use Restore to give them back their original link; their deadline stays the same.'
+        : 'The candidate has already started; their current link keeps working until their time is up.');
+    }
     const { rows } = await db.query(
       `UPDATE invites SET token_hash = $2, revoked_at = NULL, expires_at = now() + make_interval(days => $3)
         WHERE id = $1 RETURNING id, expires_at`,

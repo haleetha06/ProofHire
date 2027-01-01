@@ -4,7 +4,7 @@ import { PoolClient } from 'pg';
 
 export type AuditAction =
   | 'score_override' | 'decision' | 'invite_created' | 'invite_revoked' | 'invite_resent'
-  | 'assessment_approved' | 'evaluation_retried' | 'names_revealed';
+  | 'assessment_approved' | 'evaluation_retried' | 'names_revealed' | 'invite_restored';
 
 export async function recordEvent(
   db: Pick<PoolClient, 'query'>,

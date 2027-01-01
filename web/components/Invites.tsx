@@ -2,12 +2,14 @@
 // Invite candidates (link shown once) and see their progress.
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { canRestore, restoreNote, revokeWarning } from '@/lib/invites';
 
 type InviteRow = {
   id: string;
   name: string;
   email: string;
   started_at: string | null;
+  deadline: string | null;
   submitted_at: string | null;
   final_status: string | null;
   auto_submitted: boolean;
@@ -71,10 +73,21 @@ export default function Invites({ jobId }: { jobId: string }) {
   }
 
   async function revoke(r: InviteRow) {
-    if (!confirm(`Revoke ${r.name}'s invite? Their link will stop working.`)) return;
+    if (!confirm(revokeWarning(r))) return;
     setError('');
     try {
       await api(`/invites/${r.id}/revoke`, { method: 'POST' });
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function restore(r: InviteRow) {
+    if (!confirm(restoreNote(r))) return;
+    setError('');
+    try {
+      await api(`/invites/${r.id}/restore`, { method: 'POST' });
       load();
     } catch (err) {
       setError((err as Error).message);
@@ -148,6 +161,11 @@ export default function Invites({ jobId }: { jobId: string }) {
                     )}
                     {canChange(r) && !r.revoked_at && (
                       <button type="button" className="secondary" onClick={() => revoke(r)}>Revoke</button>
+                    )}
+                    {canRestore(r) && (
+                      <button type="button" className="secondary" onClick={() => restore(r)}>
+                        {r.started_at ? 'Restore session' : 'Restore'}
+                      </button>
                     )}
                   </td>
                 </tr>
