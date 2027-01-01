@@ -33,3 +33,23 @@ export function upstreamHeaders(incoming: Headers, env: { secret?: string; hops?
   }
   return out;
 }
+
+/**
+ * A production warning when only one of PROXY_SHARED_SECRET and TRUSTED_PROXY_HOPS is set. Either way no client
+ * address is forwarded, so the API sees every browser as the web server's single address: all web users then share
+ * one set of per-address limits (10 sign-ups an hour for the whole site). Returns null when the pair is consistent.
+ */
+export function proxyConfigWarning(env: { secret?: string; hops?: string }): string | null {
+  const hasSecret = !!env.secret;
+  const hops = Number(env.hops);
+  const hasHops = !!env.hops && Number.isInteger(hops) && hops >= 1;
+  if (hasSecret === hasHops) return null;
+  const missing = hasSecret
+    ? `TRUSTED_PROXY_HOPS is ${env.hops ? `invalid ("${env.hops}")` : 'not set'} (set it to the number of proxies in front of this app, usually 1)`
+    : 'PROXY_SHARED_SECRET is not set (use the same value as the API)';
+  return (
+    `ProofHire web: PROXY_SHARED_SECRET and TRUSTED_PROXY_HOPS must be set together, but ${missing}. ` +
+    'Until both are set, no client address reaches the API, so every web user shares one address: ' +
+    'one rate-limit bucket, including the limit of 10 sign-ups an hour for the whole site.'
+  );
+}

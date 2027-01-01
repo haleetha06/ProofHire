@@ -134,6 +134,27 @@ It also uses:
   so after the first candidate only the answer is new input. Set `LLM_LOG_USAGE=1` to see cache reads per call.
 - **`LLM_EFFORT`** (default `high`) sets how hard the model thinks.
 
+## Deploying
+
+The browser talks only to the web app; the web app proxies `/api/*` to the API. Rate limits are per client address,
+so the proxy has to tell the API who the client is, and the API has to be able to trust it:
+
+| Where | Variable | Value |
+|---|---|---|
+| API and web | `PROXY_SHARED_SECRET` | The **same** random string (32+ characters) in both. |
+| Web | `TRUSTED_PROXY_HOPS` | How many proxies in front of the web app append to `X-Forwarded-For`. Usually `1` (the platform's edge). |
+| Web | `API_ORIGIN` | The API's URL, server side only. |
+| API | `TRUST_PROXY` | Hop count of a load balancer in front of the API itself, if any (not the web proxy). |
+| API | `JWT_SECRET`, `DATABASE_URL`, `WEB_ORIGIN` | As in `api/.env.example`. |
+
+Set `PROXY_SHARED_SECRET` and `TRUSTED_PROXY_HOPS` **together**. With only one of them (or neither), no client address is
+forwarded and the API sees every browser as the web server's one address: all web users share one rate-limit bucket,
+including the limit of 10 sign-ups an hour for the whole site. Both apps print a warning at startup in production when
+this is misconfigured. Never set `TRUSTED_PROXY_HOPS` higher than the number of proxies really in front of the web app:
+the extra entries come from the browser and can be faked.
+
+Run `npm run migrate` in `api/` on every deploy before starting the new version.
+
 ## Tests
 
 ```bash

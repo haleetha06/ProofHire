@@ -39,3 +39,15 @@ test('upstream headers: browser copies are dropped, the vouched address is added
   assert.equal(noHops.get(CLIENT_IP_HEADER), null);
   assert.equal(noHops.get(PROXY_KEY_HEADER), null);
 });
+
+test('warns when only one of the secret and the hop count is set', async () => {
+  const { proxyConfigWarning } = await import('./clientIp.ts');
+  const secret = 's'.repeat(40);
+  assert.equal(proxyConfigWarning({ secret, hops: '1' }), null);
+  assert.equal(proxyConfigWarning({}), null); // neither: the API warns about the missing secret itself
+  assert.match(proxyConfigWarning({ secret }), /TRUSTED_PROXY_HOPS is not set/);
+  assert.match(proxyConfigWarning({ secret, hops: '0' }), /TRUSTED_PROXY_HOPS is invalid \("0"\)/);
+  assert.match(proxyConfigWarning({ secret, hops: 'one' }), /invalid/);
+  assert.match(proxyConfigWarning({ hops: '1' }), /PROXY_SHARED_SECRET is not set/);
+  assert.match(proxyConfigWarning({ hops: '1' }), /10 sign-ups an hour/);
+});
