@@ -33,6 +33,16 @@ export function parseTrustProxy(raw: string | undefined): number | false {
   return n;
 }
 
+/**
+ * PROXY_SHARED_SECRET: shared with the web app's /api proxy, which uses it to vouch for the client address it
+ * forwards (see middleware/clientIp.ts). Unset = the forwarded address is never believed.
+ */
+function proxySharedSecret(): string {
+  const v = process.env.PROXY_SHARED_SECRET ?? '';
+  if (v && v.length < 32) throw new Error('PROXY_SHARED_SECRET must be at least 32 random characters');
+  return v;
+}
+
 /** Max background AI evaluations running at once in this process (protects the provider's rate limit). */
 function evalConcurrency(): number {
   const n = Number(process.env.EVAL_CONCURRENCY ?? 4);
@@ -52,6 +62,7 @@ export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: jwtSecret(),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  proxySharedSecret: proxySharedSecret(),
   evalConcurrency: evalConcurrency(),
   // Pause before new AI calls after the provider says "slow down" (when it gives no Retry-After). Short in tests.
   evalCooldownMs: process.env.NODE_ENV === 'test' ? 50 : 10_000,

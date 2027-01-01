@@ -1,0 +1,41 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { clientIpFrom, upstreamHeaders, CLIENT_IP_HEADER, PROXY_KEY_HEADER } from './clientIp.ts';
+
+test('takes the entry added by the trusted proxy, not what the browser wrote', () => {
+  // A browser sent "X-Forwarded-For: 1.2.3.4"; the platform edge appended the real address.
+  assert.equal(clientIpFrom('1.2.3.4, 198.51.100.7', 1), '198.51.100.7');
+  assert.equal(clientIpFrom('198.51.100.7', 1), '198.51.100.7');
+  assert.equal(clientIpFrom('1.2.3.4, 198.51.100.7, 10.0.0.2', 2), '198.51.100.7');
+  assert.equal(clientIpFrom('2001:db8::1', 1), '2001:db8::1');
+});
+
+test('refuses to guess: no trusted proxy, too few entries, or garbage', () => {
+  assert.equal(clientIpFrom('198.51.100.7', 0), null); // nothing in front: any entry could be the browser's
+  assert.equal(clientIpFrom('198.51.100.7', NaN), null);
+  assert.equal(clientIpFrom(null, 1), null);
+  assert.equal(clientIpFrom('198.51.100.7', 2), null);
+  assert.equal(clientIpFrom('1.2.3.4, not-an-ip', 1), null);
+  assert.equal(clientIpFrom(' , ', 1), null);
+});
+
+test('upstream headers: browser copies are dropped, the vouched address is added only with a secret', () => {
+  const incoming = new Headers({
+    'x-forwarded-for': '6.6.6.6, 198.51.100.7',
+    [CLIENT_IP_HEADER]: '6.6.6.6',
+    [PROXY_KEY_HEADER]: 'guess',
+    cookie: 'ph_session=abc',
+  });
+  const out = upstreamHeaders(incoming, { secret: 's'.repeat(40), hops: '1' });
+  assert.equal(out.get(CLIENT_IP_HEADER), '198.51.100.7');
+  assert.equal(out.get(PROXY_KEY_HEADER), 's'.repeat(40));
+  assert.equal(out.get('cookie'), 'ph_session=abc');
+
+  const noSecret = upstreamHeaders(incoming, { hops: '1' });
+  assert.equal(noSecret.get(CLIENT_IP_HEADER), null);
+  assert.equal(noSecret.get(PROXY_KEY_HEADER), null);
+
+  const noHops = upstreamHeaders(incoming, { secret: 's'.repeat(40) });
+  assert.equal(noHops.get(CLIENT_IP_HEADER), null);
+  assert.equal(noHops.get(PROXY_KEY_HEADER), null);
+});

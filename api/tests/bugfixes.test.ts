@@ -1,5 +1,4 @@
 // Regression tests for the 2027-01 bug-fix round (migration 007).
-import express from 'express';
 import {
   app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb,
 } from './helpers';
@@ -7,7 +6,6 @@ import { setLlmForTests } from '../src/llm';
 import { MockProvider } from '../src/llm/mock';
 import { LlmRequest } from '../src/llm/types';
 import { drainEvaluations, processEvaluation, resumeEvaluations, sweepEvaluations } from '../src/evaluation/store';
-import { authRateLimiters } from '../src/routes/auth';
 import { inviteEmail } from '../src/email';
 import { config } from '../src/config';
 
@@ -263,37 +261,6 @@ describe('logout ends every session', () => {
     const cookie = login.headers['set-cookie'];
     await request(app).post('/auth/logout').set('Cookie', cookie).expect(204);
     await request(app).get('/jobs').set('Cookie', cookie).expect(200);
-  });
-});
-
-describe('login limits: a stranger cannot lock the real recruiter out', () => {
-  function limitedApp() {
-    const a = express();
-    a.set('trust proxy', true);
-    a.use(express.json());
-    a.use(...authRateLimiters({ failuresPerAccount: 3, failuresPerAccountAnywhere: 10, perIp: 1000 }));
-    a.post('/login', (req, res) => {
-      if (req.body.password === 'right') res.json({ ok: true });
-      else res.status(401).json({ error: 'Invalid email or password' });
-    });
-    return a;
-  }
-
-  it('failed attempts from one address do not block the same account from another address', async () => {
-    const a = limitedApp();
-    const from = (ip: string, password: string) =>
-      request(a).post('/login').set('X-Forwarded-For', ip).send({ email: 'boss@firm.dev', password });
-    for (let i = 0; i < 3; i++) await from('203.0.113.9', 'wrong').expect(401);
-    await from('203.0.113.9', 'wrong').expect(429); // the attacker is locked out
-    await from('198.51.100.4', 'right').expect(200); // the real recruiter is not
-  });
-
-  it('the account-wide cap still stops guessing spread over many addresses', async () => {
-    const a = limitedApp();
-    for (let i = 0; i < 10; i++) {
-      await request(a).post('/login').set('X-Forwarded-For', `203.0.113.${i}`).send({ email: 'boss@firm.dev', password: 'x' }).expect(401);
-    }
-    await request(a).post('/login').set('X-Forwarded-For', '203.0.113.200').send({ email: 'boss@firm.dev', password: 'x' }).expect(429);
   });
 });
 

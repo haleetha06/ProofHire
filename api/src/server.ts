@@ -17,7 +17,10 @@ async function sweep() {
 }
 
 if (config.isProduction && !config.trustProxy) {
-  console.warn('TRUST_PROXY is not set. If a load balancer sits in front of this API, set TRUST_PROXY=1 so per-IP flood limits see client IPs (login limits are per account and unaffected).');
+  console.warn('TRUST_PROXY is not set. If a load balancer sits in front of this API, set TRUST_PROXY=1 so direct API callers are limited by their own address.');
+}
+if (config.isProduction && !config.proxySharedSecret) {
+  console.warn('PROXY_SHARED_SECRET is not set. Every browser reaches the API through the web proxy, so rate limits will treat all of them as one address. Set the same secret in the API and the web app.');
 }
 
 const server = createApp().listen(config.port, () => {

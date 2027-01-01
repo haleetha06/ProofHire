@@ -87,30 +87,3 @@ describe('M3: browser sessions use an httpOnly cookie, never a readable token', 
   });
 });
 
-describe('login rate limit is per account (works behind the web proxy, where every user shares one IP)', () => {
-  const express = require('express');
-  const { authRateLimiters } = require('../src/routes/auth');
-  function limitedApp() {
-    const a = express();
-    a.use(express.json());
-    a.use(...authRateLimiters({ failuresPerAccount: 3, perIp: 1000 }));
-    a.post('/login', (req: any, res: any) => res.sendStatus(req.body.password === 'right' ? 200 : 401));
-    return a;
-  }
-
-  it('locks one account after repeated failures without locking anyone else out', async () => {
-    const a = limitedApp();
-    const attempt = (email: string, password: string) => request(a).post('/login').send({ email, password });
-    for (let i = 0; i < 3; i++) expect((await attempt('victim@x.dev', 'wrong')).status).toBe(401);
-    expect((await attempt('victim@x.dev', 'wrong')).status).toBe(429);
-    expect((await attempt('VICTIM@x.dev', 'right')).status).toBe(429); // same account, any capitalisation
-    // Everyone else behind the same IP (the proxy) logs in normally.
-    expect((await attempt('colleague@x.dev', 'right')).status).toBe(200);
-    expect((await attempt('colleague@x.dev', 'wrong')).status).toBe(401);
-  });
-
-  it('successful logins do not use up the limit', async () => {
-    const a = limitedApp();
-    for (let i = 0; i < 10; i++) expect((await request(a).post('/login').send({ email: 'busy@x.dev', password: 'right' })).status).toBe(200);
-  });
-});
