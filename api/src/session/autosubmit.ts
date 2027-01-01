@@ -29,7 +29,9 @@ export async function autoSubmitExpired(scope: Scope): Promise<string[]> {
           AND i.started_at IS NOT NULL
           AND i.revoked_at IS NULL -- the recruiter withdrew this invite
           AND now() > i.deadline + $1::interval
-          AND btrim(COALESCE(i.draft_text, '')) <> ''
+          -- At least one non-whitespace character. (btrim only strips spaces, so a draft of blank lines used to be
+          -- auto-submitted and graded as a real answer.)
+          AND COALESCE(i.draft_text, '') ~ '[^[:space:]]'
        ON CONFLICT (invite_id) DO NOTHING
        RETURNING id`,
       [`${config.submitGraceSeconds} seconds`, ...params],

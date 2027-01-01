@@ -20,7 +20,11 @@ export function createApp() {
   app.use(helmet());
   // credentials: the web app may call the API directly (not through its /api proxy) and must send the cookie.
   app.use(cors({ origin: config.webOrigin, credentials: true, allowedHeaders: ['Content-Type', 'Authorization', 'X-ProofHire-CSRF'] }));
-  app.use(express.json({ limit: '200kb' }));
+  // reviver: PostgreSQL text can't hold the NUL character (\u0000), so one pasted into an answer made saving and
+  // submitting fail with a 500. It carries no meaning in text, so it is removed from every string on the way in.
+  // limit: answers may be up to 50,000 characters (UTF-16 units). Written as \uXXXX escapes that is 6 bytes each,
+  // about 300 KB, so the old 200kb limit rejected long non-English answers with a 413 before validation ran.
+  app.use(express.json({ limit: '1mb', reviver: (_key, value) => (typeof value === 'string' ? value.replace(/\u0000/g, '') : value) }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRouter);

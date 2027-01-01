@@ -18,7 +18,7 @@ export const resultsRouter = Router();
  *  needs_review at least one criterion needs a human before a total exists. NOT ranked below anyone:
  *               it is shown in its own group, so an answer flagged by a false positive is never buried.
  *  evaluating   AI grading is queued or running
- *  failed       AI grading failed; the recruiter can retry
+ *  failed       AI grading failed; the recruiter can retry, or score every criterion by hand (then it is ranked)
  */
 type RankingStatus = 'ranked' | 'needs_review' | 'evaluating' | 'failed';
 const GROUP_ORDER: Record<RankingStatus, number> = { ranked: 0, needs_review: 1, evaluating: 2, failed: 3 };
@@ -66,8 +66,9 @@ resultsRouter.get('/jobs/:id/results', async (req, res) => {
     const adjustedTotal = criteria.length ? weightedTotal(effective) : null;
     const status: string | undefined = s.evaluation_status;
 
+    // A failed AI grading that the recruiter has scored by hand on every criterion is complete and comparable.
     const ranking_status: RankingStatus =
-      status === 'failed' ? 'failed'
+      status === 'failed' ? (adjustedTotal === null ? 'failed' : 'ranked')
       : status !== 'completed' ? 'evaluating'
       : adjustedTotal === null ? 'needs_review'
       : 'ranked';

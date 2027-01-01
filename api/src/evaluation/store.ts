@@ -35,8 +35,17 @@ const LEASE_RENEW_MS = 30_000;
 const STALE_MINUTES = 15;
 /** A row counts as held by a live worker while this is true. */
 const LIVE_CLAIM = `(lease_until > now() OR (lease_until IS NULL AND started_at > now() - make_interval(mins => ${STALE_MINUTES})))`;
-/** After this many provider "slow down" errors in a row, it counts as a real failure. A recruiter Retry resets it. */
-export const MAX_TRANSIENT_ATTEMPTS = 5;
+/**
+ * After this many "try again later" errors in a row, it counts as a real failure. A recruiter Retry resets it.
+ * With the backoff below the tries are spread over about 35 minutes, long enough to ride out a real outage.
+ */
+export const MAX_TRANSIENT_ATTEMPTS = 8;
+/** Wait before try n+1 after a "try again later" error: 30 s, 1, 2, 4, 8 min, then every 10 min (or Retry-After). */
+export function retryBackoffMs(transientAttempts: number): number {
+  return Math.min(30_000 * 2 ** Math.max(0, transientAttempts - 1), 10 * 60_000);
+}
+/** A pending row may only be claimed once its backoff has passed. */
+const DUE = `(next_attempt_at IS NULL OR next_attempt_at <= now())`;
 /** Advisory lock id that serializes claims across every API server sharing this database. */
 const CLAIM_LOCK = 4_242_001;
 
@@ -141,7 +150,7 @@ async function pullNext(): Promise<void> {
   if (free <= 0) return;
   const { rows } = await pool.query(
     `SELECT submission_id FROM evaluations
-      WHERE status = 'pending' AND NOT (submission_id = ANY($1::uuid[]))
+      WHERE status = 'pending' AND ${DUE} AND NOT (submission_id = ANY($1::uuid[]))
       ORDER BY created_at LIMIT $2`,
     [[...queued], free],
   );
@@ -201,7 +210,7 @@ function retryAfterMs(err: unknown): number {
 /** Recruiter retry: only a FAILED evaluation can go back to pending. Returns false if it isn't failed. */
 export async function requeueFailed(submissionId: string, db: Db = pool): Promise<boolean> {
   const { rows } = await db.query(
-    `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = 0
+    `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = 0, next_attempt_at = NULL
       WHERE submission_id = $1 AND status = 'failed' RETURNING id`,
     [submissionId],
   );
@@ -222,7 +231,7 @@ export async function processEvaluation(submissionId: string): Promise<'complete
       `UPDATE evaluations
           SET status = 'running', started_at = now(), lease_until = now() + make_interval(secs => $4),
               attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
-        WHERE submission_id = $1 AND status = 'pending'
+        WHERE submission_id = $1 AND status = 'pending' AND ${DUE}
         RETURNING id, attempts, transient_attempts`,
       [submissionId, llm.model, EVALUATION_PROMPT_VERSION, LEASE_SECONDS],
     );
@@ -280,22 +289,40 @@ async function runClaimed(
     result = await evaluate(llm, input);
   } catch (err) {
     if (isTransientProviderError(err) && transientSoFar + 1 < MAX_TRANSIENT_ATTEMPTS) {
-      // The provider is busy, not broken: put it back in the queue for the next sweep instead of failing it.
-      console.warn(`Evaluation for ${submissionId} hit a provider limit (attempt ${attempts}); re-queued.`);
+      // Busy or unreachable, not broken: queue it again, but not before its backoff (or the provider's Retry-After)
+      // has passed. Sweeps and finished jobs skip it until then, so extra sweeps can't use up its tries early.
+      const waitMs = Math.max(retryBackoffMs(transientSoFar + 1), retryAfterMs(err));
+      console.warn(`Evaluation for ${submissionId} hit a temporary provider error (try ${transientSoFar + 1}); retrying in ${Math.round(waitMs / 1000)} s.`);
       await pool.query(
-        `UPDATE evaluations SET status = 'pending', lease_until = NULL, error = NULL, transient_attempts = transient_attempts + 1 WHERE ${stillOurs}`,
-        [evaluationId, attempts],
+        `UPDATE evaluations SET status = 'pending', lease_until = NULL, error = NULL, transient_attempts = transient_attempts + 1,
+                next_attempt_at = now() + make_interval(secs => $3)
+          WHERE ${stillOurs}`,
+        [evaluationId, attempts, waitMs / 1000],
       );
       return { requeued: true, retryAfterMs: retryAfterMs(err) };
     }
     const message =
       err instanceof LlmOutputError ? err.message : 'AI provider error. The recruiter can retry the evaluation.';
     console.error(`Evaluation failed for submission ${submissionId}:`, (err as Error).message);
-    await pool.query(
-      `UPDATE evaluations SET status = 'failed', lease_until = NULL, error = $3, completed_at = now() WHERE ${stillOurs}`,
-      [evaluationId, attempts, message.slice(0, 1000)],
-    );
-    return 'failed';
+    // Failed for good: give the recruiter one row per criterion to score by hand (the results page offers that).
+    const out = await withTransaction(async (db) => {
+      const failed = await db.query(
+        `UPDATE evaluations SET status = 'failed', lease_until = NULL, next_attempt_at = NULL, error = $3, completed_at = now()
+          WHERE ${stillOurs} RETURNING id`,
+        [evaluationId, attempts, message.slice(0, 1000)],
+      );
+      if (!failed.rows[0]) return 'skipped' as const;
+      for (const c of input.rubric) {
+        await db.query(
+          `INSERT INTO criterion_scores (evaluation_id, name, weight, ai_score, evidence, reason, status, review_note)
+           VALUES ($1, $2, $3, NULL, '[]', '', 'needs_review', $4)
+           ON CONFLICT (evaluation_id, name) DO NOTHING`,
+          [evaluationId, c.name, c.weight, 'AI grading failed. Score this criterion yourself, or retry the AI evaluation.'],
+        );
+      }
+      return 'failed' as const;
+    });
+    return out;
   }
 
   return withTransaction(async (db) => {
@@ -309,8 +336,13 @@ async function runClaimed(
     if (!done.rows[0]) return 'skipped' as const; // lost the claim (re-queued as stale); the other worker owns it now
     for (const c of result.criteria) {
       await db.query(
+        // Upsert: after a failure the recruiter may already have scored the placeholder rows by hand. The AI's
+        // proposal fills in next to their overrides; it never replaces them.
         `INSERT INTO criterion_scores (evaluation_id, name, weight, ai_score, evidence, reason, status, review_note)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (evaluation_id, name) DO UPDATE SET
+           weight = EXCLUDED.weight, ai_score = EXCLUDED.ai_score, evidence = EXCLUDED.evidence,
+           reason = EXCLUDED.reason, status = EXCLUDED.status, review_note = EXCLUDED.review_note`,
         [evaluationId, c.name, c.weight, c.aiScore, JSON.stringify(c.evidence), c.reason, c.status, c.reviewNote],
       );
     }
@@ -334,7 +366,7 @@ export async function sweepEvaluations(): Promise<number> {
     [getLlm().model, EVALUATION_PROMPT_VERSION],
   );
   const { rows } = await pool.query(
-    `SELECT submission_id FROM evaluations WHERE status = 'pending' ORDER BY created_at LIMIT $1`,
+    `SELECT submission_id FROM evaluations WHERE status = 'pending' AND ${DUE} ORDER BY created_at LIMIT $1`,
     [SWEEP_BATCH],
   );
   rows.forEach((r) => kickEvaluation(r.submission_id));

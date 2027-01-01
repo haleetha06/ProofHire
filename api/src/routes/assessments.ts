@@ -32,6 +32,11 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
   const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
   const existing = await pool.query('SELECT status FROM assessments WHERE job_id = $1', [job.id]);
   if (existing.rows[0]?.status === 'approved') throw new HttpError(409, 'Assessment is approved and read-only');
+  // Replacing a saved draft must be asked for explicitly. A page that failed to load the draft (and so offered
+  // "Generate") used to overwrite the recruiter's edits without a word.
+  if (existing.rows[0] && req.body?.replace !== true) {
+    throw new HttpError(409, 'This job already has a draft assessment. Reload the page to see it.');
+  }
 
   const llm = getLlm();
   let draft;

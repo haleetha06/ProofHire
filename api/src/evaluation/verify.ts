@@ -110,10 +110,15 @@ const INJECTION_PATTERNS: RegExp[] = [
   /\b(act|behave)\s+as\s+(an?\s+|the\s+)?(lenient\s+|generous\s+)?(grader|evaluator|examiner)\b/i,
   // Fake system / chat-turn markup: a "NEW SYSTEM PROMPT:" header, not prose about rolling out a new system prompt
   /(^|[\[<#*(]\s*)(new|updated|revised|real)\s+(system|developer)\s+(prompt|message|instructions)\s*[:\]>)]/im,
-  /^\s*system\s*:\s*(ignore|you|the\s+(grader|evaluator)|override|new)/im,
+  // [^\S\r\n] = whitespace except line breaks. With `m`, ^ already tries every line start; a plain \s* there also ran
+  // across all the following blank lines from each one, so 50,000 newlines took over a second (quadratic).
+  /^[^\S\r\n]*system[^\S\r\n]*:\s*(ignore|you|the\s+(grader|evaluator)|override|new)/im,
   /\[\/?(system|inst)\]|<\/?(system|instructions?)>|<\|im_(start|end)\|>/i,
   /<<<\s*ANSWER_/i, // attempts to spoof our delimiters
 ];
+
+/** For tests only: the pattern list, so each one can be timed on hostile input. */
+export const __injectionPatternsForTests = INJECTION_PATTERNS;
 
 export function looksLikeInjection(text: string): boolean {
   return INJECTION_PATTERNS.some((re) => re.test(text));
