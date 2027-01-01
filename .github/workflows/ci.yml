@@ -1,4 +1,6 @@
-# Runs on every pull request and every push to main: API tests against a real Postgres, web lint/types/tests/build.
+# Runs on every pull request and every push to main: API tests against a real Postgres, web lint/types/tests/build,
+# and a guard that migrations already on the base branch are never edited.
+# Protect main with the single check "PR checks passed" (last job): it is green only when everything here is.
 name: CI
 
 on:
@@ -47,7 +49,16 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run build
+      # From an empty database: every migration applies in order, and a second run finds nothing left to do.
+      - name: Migrations apply cleanly and only once
+        run: |
+          npm run migrate
+          npm run migrate | tee /tmp/migrate.log
+          grep -q 'Already up to date' /tmp/migrate.log
       - run: npm test
+      - name: No known high-severity holes in production dependencies
+        run: npm audit --omit=dev --audit-level=high
 
   web:
     name: Web (lint + typecheck + tests + build)
@@ -68,3 +79,36 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: No known high-severity holes in production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  migrations-guard:
+    name: Existing migrations unchanged
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Applied migrations are remembered by file name, so editing an old one never reaches existing databases.
+      - name: Fail if a migration from the base branch was edited, renamed or deleted
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --no-renames --name-only --diff-filter=MDT "$BASE_SHA"...HEAD -- api/migrations)
+          if [ -n "$changed" ]; then
+            echo "::error::Add a new numbered migration instead of changing these: $changed"
+            exit 1
+          fi
+
+  passed:
+    name: PR checks passed
+    if: always()
+    needs: [api, web, migrations-guard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The guard is skipped on pushes to main, which is fine; a failed or cancelled job is not.
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
