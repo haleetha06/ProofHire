@@ -77,3 +77,18 @@ export async function createEvaluatedSubmission(auth: string, answer: string, jo
   );
   return { ...inv, submissionId: rows[0]?.submission_id as string, criterionId: rows[0]?.criterion_id as string };
 }
+
+/**
+ * Waits until the (single) evaluation reaches `status`. Submit answers before the background worker claims the
+ * job, so a test that wants to catch it mid-grading must wait for the claim instead of assuming it already happened
+ * (it hadn't on a slower CI machine).
+ */
+export async function waitForEvaluationStatus(status: string, timeoutMs = 5000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const row = (await pool.query('SELECT status FROM evaluations')).rows[0];
+    if (row?.status === status) return;
+    if (Date.now() > end) throw new Error(`evaluation never reached '${status}' (last: ${row?.status ?? 'no row'})`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}

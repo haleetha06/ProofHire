@@ -1,6 +1,7 @@
 // Assessment lifecycle for a job: generate (AI draft) -> edit -> approve (read-only afterwards).
 import { Router } from 'express';
-import { pool } from '../db/pool';
+import { pool, withTransaction } from '../db/pool';
+import { recordEvent } from '../audit';
 import { HttpError, notFound } from '../errors';
 import { recruiterId } from '../middleware/auth';
 import { getOwnedJob, idParam } from '../db/ownership';
@@ -31,11 +32,17 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
   const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
   const existing = await pool.query('SELECT status FROM assessments WHERE job_id = $1', [job.id]);
   if (existing.rows[0]?.status === 'approved') throw new HttpError(409, 'Assessment is approved and read-only');
+  // Replacing a saved draft must be asked for explicitly. A page that failed to load the draft (and so offered
+  // "Generate") used to overwrite the recruiter's edits without a word.
+  if (existing.rows[0] && req.body?.replace !== true) {
+    throw new HttpError(409, 'This job already has a draft assessment. Reload the page to see it.');
+  }
 
   const llm = getLlm();
   let draft;
+  const meta: { servedModel?: string } = {};
   try {
-    draft = await generateAssessment(llm, job);
+    draft = await generateAssessment(llm, job, meta);
   } catch (err) {
     const msg = err instanceof LlmOutputError ? err.message : 'AI provider is unavailable. Please try again.';
     if (!(err instanceof LlmOutputError)) console.error('LLM error during generation:', (err as Error).message);
@@ -53,7 +60,7 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
      WHERE assessments.status = 'draft'
      RETURNING *`,
     [job.id, JSON.stringify(draft.skills), draft.task.title, draft.task.instructions,
-     draft.task.time_limit_minutes, JSON.stringify(draft.rubric), llm.model, ASSESSMENT_PROMPT_VERSION],
+     draft.task.time_limit_minutes, JSON.stringify(draft.rubric), meta.servedModel ?? llm.model, ASSESSMENT_PROMPT_VERSION],
   );
   if (!rows[0]) throw new HttpError(409, 'Assessment is approved and read-only');
   res.status(201).json(toAssessmentDto(rows[0]));
@@ -81,14 +88,25 @@ assessmentsRouter.put('/:id/assessment', async (req, res) => {
 });
 
 assessmentsRouter.post('/:id/assessment/approve', async (req, res) => {
-  const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
-  const { rows } = await pool.query(
-    `UPDATE assessments SET status = 'approved', approved_at = now(), updated_at = now()
-      WHERE job_id = $1 AND status = 'draft' RETURNING *`,
-    [job.id],
-  );
-  if (!rows[0]) await throwWhyNotDraft(job.id);
-  res.json(toAssessmentDto(rows[0]));
+  const rid = recruiterId(req);
+  const job = await getOwnedJob(rid, idParam(req.params.id));
+  const approved = await withTransaction(async (db) => {
+    const { rows } = await db.query(
+      `UPDATE assessments SET status = 'approved', approved_at = now(), updated_at = now()
+        WHERE job_id = $1 AND status = 'draft' RETURNING *`,
+      [job.id],
+    );
+    if (rows[0]) {
+      // The exact rubric that will be used, frozen in the audit trail.
+      await recordEvent(db, {
+        jobId: job.id, actorId: rid, action: 'assessment_approved',
+        after: { task_title: rows[0].task_title, time_limit_minutes: rows[0].time_limit_minutes, rubric: rows[0].rubric },
+      });
+    }
+    return rows[0];
+  });
+  if (!approved) await throwWhyNotDraft(job.id);
+  res.json(toAssessmentDto(approved));
 });
 
 async function throwWhyNotDraft(jobId: string): Promise<never> {

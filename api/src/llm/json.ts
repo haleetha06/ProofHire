@@ -1,6 +1,6 @@
 // Ask the LLM for JSON, validate it with zod, retry once on bad output.
 import { z } from 'zod';
-import { LlmOutputError, LlmProvider, LlmRequest } from './types';
+import { LlmCallMeta, LlmOutputError, LlmProvider, LlmRequest } from './types';
 
 /** Pulls the JSON object out of a reply, tolerating ```json fences or stray prose. */
 export function extractJson(text: string): unknown {
@@ -16,6 +16,7 @@ export async function callJson<S extends z.ZodTypeAny>(
   llm: LlmProvider,
   req: LlmRequest,
   schema: S,
+  meta?: LlmCallMeta,
 ): Promise<z.infer<S>> {
   let lastError = '';
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -23,7 +24,9 @@ export async function callJson<S extends z.ZodTypeAny>(
       attempt === 1
         ? req.user
         : `${req.user}\n\nYour previous reply was invalid (${lastError}). Reply with ONLY the JSON object matching the schema.`;
-    const raw = await llm.complete({ ...req, user });
+    const reply = await llm.complete({ ...req, user });
+    const raw = typeof reply === 'string' ? reply : reply.text;
+    if (meta) meta.servedModel = typeof reply === 'string' ? llm.model : reply.servedModel;
     try {
       return schema.parse(extractJson(raw));
     } catch (err) {

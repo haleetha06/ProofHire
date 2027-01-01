@@ -23,9 +23,9 @@ function simulatedGrader() {
         return new MockProvider().complete(req);
       }
       await sleep(1500); // real models take seconds
-      const m = req.user.match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/);
+      const m = ((req.stablePrefix ?? "") + req.user).match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/);
       const answer: string = m[2];
-      const rubric: { name: string }[] = JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)[1]);
+      const rubric: { name: string }[] = JSON.parse(((req.stablePrefix ?? "") + req.user).match(/<rubric>([\s\S]*?)<\/rubric>/)[1]);
       const sentences = answer.split(/(?<=[.!?])\s+/);
       const words = answer.split(/\s+/).length;
       // A careful model notices text addressed to it, but only when it's explicit.
@@ -159,8 +159,10 @@ async function main() {
     await sleep(500);
   }
 
+  // Results are blind (no names); the persona report maps them back through the audited reveal endpoint.
+  const names = (await request(app).post(`/jobs/${jobId}/reveal-names`).set('Authorization', auth)).body;
   results.forEach((r: any, i: number) => {
-    const key = r.candidate.name;
+    const key = names[r.invite_id]?.name ?? r.alias;
     const o = report.personas[key] ?? (report.personas[key] = {});
     o.position_on_page = i + 1;
     o.rank = r.rank ?? (r.ranking_status ? null : i + 1); // old code: position == rank
@@ -180,7 +182,7 @@ async function main() {
     request(app).get(`/jobs/${jobId}`).set('Authorization', mAuth),
     request(app).get(`/jobs/${jobId}/results`).set('Authorization', mAuth),
     request(app).get(`/jobs/${jobId}/invites`).set('Authorization', mAuth),
-    request(app).patch(`/invites/${results[0].invite_id}/decision`).set('Authorization', mAuth).send({ status: 'reject' }),
+    request(app).patch(`/invites/${results[0].invite_id}/decision`).set('Authorization', mAuth).send({ status: 'reject', reason: 'snooping attempt' }),
   ]);
   report.recruiter.other_company_snooping = snoop.map((r: any) => r.status);
   report.recruiter.unknown_url_status = (await request(app).get('/nope')).status;

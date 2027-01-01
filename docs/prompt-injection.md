@@ -15,7 +15,7 @@ The goal is that **no answer can earn an automatic top score through instruction
 
 | # | Layer | File | What it stops |
 |---|---|---|---|
-| 1 | Random-nonce delimiters + "untrusted data" labelling in the system prompt | `api/src/evaluation/prompt.ts` | Most direct instructions; fake end-of-answer markers (the nonce is unguessable) |
+| 1 | Random-nonce delimiters (announced just before the answer) + "untrusted data" labelling in the system prompt | `api/src/evaluation/prompt.ts` | Most direct instructions; fake end-of-answer markers (the nonce is unguessable) |
 | 2 | JSON + zod validation, one retry, otherwise `failed` | `api/src/llm/json.ts`, `api/src/evaluation/evaluator.ts` | Free-text replies, wrong shapes, crashes |
 | 3 | Iterate over **our** rubric | `evaluator.ts` | The model adding, renaming, or dropping criteria (missing ones → `needs_review`) |
 | 4 | Evidence must be an exact substring of the answer | `verify.ts` → `unverifiedQuotes` | Invented justifications |

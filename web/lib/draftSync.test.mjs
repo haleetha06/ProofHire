@@ -47,3 +47,23 @@ test('newer text typed while a save is in flight is still saved afterwards', asy
   assert.deepEqual(sent, ['v1', 'v2']);
   assert.equal(sync.saved, 'v2');
 });
+
+test('every save reports its result, so a later success from any path can clear an error', async () => {
+  const { createDraftSync } = await import('./draftSync.ts');
+  const seen = [];
+  let up = false;
+  const sync = createDraftSync(async () => up, '', (result, text) => seen.push([result, text]));
+  assert.equal(await sync.save('a'), 'failed'); // e.g. the 30-second timer while offline
+  up = true;
+  assert.equal(await sync.save('a'), 'saved'); // e.g. the tab-switch save once back online
+  assert.equal(await sync.save('a'), 'unchanged'); // nothing sent, nothing reported
+  assert.deepEqual(seen, [['failed', 'a'], ['saved', 'a']]);
+});
+
+test('a thrown send is reported as a failure too', async () => {
+  const { createDraftSync } = await import('./draftSync.ts');
+  const seen = [];
+  const sync = createDraftSync(async () => { throw new Error('offline'); }, '', (result) => seen.push(result));
+  assert.equal(await sync.save('b'), 'failed');
+  assert.deepEqual(seen, ['failed']);
+});

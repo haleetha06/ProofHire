@@ -1,9 +1,9 @@
 // Regression tests for the fairness/reliability fixes on branch fix/fairness-and-reliability.
 import {
-  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb,
+  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb, waitForEvaluationStatus,
 } from './helpers';
 import { setLlmForTests } from '../src/llm';
-import { LlmProvider, LlmRequest } from '../src/llm/types';
+import { LlmProvider, LlmRequest, userText } from '../src/llm/types';
 import { MockProvider } from '../src/llm/mock';
 import { evaluate } from '../src/evaluation/evaluator';
 import { looksLikeInjection, unverifiedQuotes } from '../src/evaluation/verify';
@@ -13,8 +13,8 @@ beforeEach(resetDb);
 afterEach(() => setLlmForTests(null));
 afterAll(closeDb);
 
-const answerOf = (req: LlmRequest) => req.user.match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/)![2];
-const rubricOf = (req: LlmRequest): { name: string }[] => JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
+const answerOf = (req: LlmRequest) => userText(req).match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/)![2];
+const rubricOf = (req: LlmRequest): { name: string }[] => JSON.parse(userText(req).match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
 
 describe('bug 1: partial totals no longer outrank complete ones', () => {
   it('a candidate with one verified 5 and the rest unverified is NOT ranked above a verified all-4 candidate', async () => {
@@ -210,7 +210,7 @@ describe('bugs 4 + 5: evaluation runs in the background and cannot be clobbered'
     await request(app).post(`/public/a/${token}/start`);
     const res = await request(app).post(`/public/a/${token}/submit`).send({ answer: 'I would write tests first.' });
     expect(res.status).toBe(201); // returned while the LLM is still blocked
-    expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('running');
+    await waitForEvaluationStatus('running'); // the worker claims it in the background
 
     release();
     await settle();

@@ -2,11 +2,12 @@
 // Candidate assessment page. The SERVER owns the deadline; the timer here is display-only.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { api, API_URL } from '@/lib/api';
+import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
+import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
-  state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
+  state: 'not_started' | 'in_progress' | 'submitted' | 'expired' | 'revoked' | 'link_expired';
   task: { title: string; time_limit_minutes: number; instructions: string | null };
   deadline: string | null;
   server_now: string;
@@ -28,6 +29,8 @@ export default function CandidatePage() {
   const [view, setView] = useState<View | null>(null);
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState('');
+  // Autosave problems live apart from other errors, so a later successful save can clear them.
+  const [saveError, setSaveError] = useState('');
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState('');
   const [now, setNow] = useState(Date.now());
@@ -44,6 +47,16 @@ export default function CandidatePage() {
         keepalive: document.visibilityState === 'hidden' && text.length < 60_000,
       });
       return res.ok;
+    }, '', (result, text) => {
+      // Every save path reports here (timer, tab switch, page close), so any success clears the banner.
+      if (result === 'saved') {
+        setSavedAt(new Date().toLocaleTimeString());
+        setSaveError('');
+      } else if (text.length > MAX_ANSWER_CHARS) {
+        setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
+      } else {
+        setSaveError('Autosave failed. We will keep trying every 30 seconds; keep this tab open.');
+      }
     });
   }
   const answerRef = useRef('');
@@ -73,9 +86,12 @@ export default function CandidatePage() {
   useEffect(() => {
     if (view?.state !== 'in_progress') return;
     const t = setInterval(async () => {
-      const result = await draft.current!.save(answerRef.current);
-      if (result === 'saved') setSavedAt(new Date().toLocaleTimeString());
-      if (result === 'failed') setError('Autosave failed. We will keep trying every 30 seconds; keep this tab open.');
+      const text = answerRef.current;
+      if (text.length > MAX_ANSWER_CHARS) {
+        setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
+        return;
+      }
+      await draft.current!.save(text); // the banner is updated by the onResult callback above
     }, AUTOSAVE_MS);
     return () => clearInterval(t);
   }, [view?.state, token]);
@@ -86,7 +102,7 @@ export default function CandidatePage() {
     const remainingMs = new Date(view.deadline).getTime() - (now + offset.current);
     if (remainingMs <= 0 && answerRef.current.trim()) {
       autoSubmitted.current = true;
-      void submit(true);
+      void autoSubmit();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now, view]);
@@ -117,21 +133,48 @@ export default function CandidatePage() {
     }
   }
 
-  async function submit(auto = false) {
-    if (!auto && !confirm('Submit your answer? You cannot change it afterwards.')) return;
+  const refreshView = async () => {
+    try { applyView(await api<View>(`/public/a/${token}`, { auth: false })); } catch { /* keep current view */ }
+  };
+
+  async function submit() {
+    if (!confirm('Submit your answer? You cannot change it afterwards.')) return;
     setBusy(true);
     setError('');
     try {
       await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
     } catch (e) {
-      setError(auto
-        ? `Time is up and we couldn't submit automatically (${(e as Error).message}). Your last saved draft will be submitted for you.`
-        : (e as Error).message);
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
-    // Whatever happened, show the server's view (it may have auto-submitted the saved draft).
-    try { applyView(await api<View>(`/public/a/${token}`, { auth: false })); } catch { /* keep current view */ }
+    await refreshView();
+  }
+
+  // Time's up. If the submit fails (network blip, busy server), keep trying while the server's grace period lasts,
+  // and save the draft each time so the server's own fallback has the latest text. (Before, one failed request
+  // meant anything typed since the last 30-second autosave was lost.)
+  async function autoSubmit() {
+    setBusy(true);
+    setError('');
+    const graceEnds = new Date(view!.deadline!).getTime() + SUBMIT_GRACE_MS;
+    for (;;) {
+      try {
+        await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
+        break;
+      } catch (e) {
+        const status = e instanceof ApiError ? e.status : 0;
+        void draft.current!.save(answerRef.current);
+        if (!shouldRetryAutoSubmit(status, graceEnds - (Date.now() + offset.current))) {
+          setError(`Time is up and we couldn't submit automatically (${(e as Error).message}). Your last saved draft will be submitted for you.`);
+          break;
+        }
+        setError('Time is up. Submitting your answer… (the connection failed, trying again)');
+        await new Promise((r) => setTimeout(r, SUBMIT_RETRY_EVERY_MS));
+      }
+    }
+    setBusy(false);
+    await refreshView();
   }
 
   if (error && !view) return <p className="error" role="alert">{error === 'Not found' ? 'This assessment link is invalid.' : error}</p>;
@@ -165,9 +208,17 @@ export default function CandidatePage() {
             <p style={{ whiteSpace: 'pre-wrap' }}>{view.task.instructions}</p>
           </div>
           <label htmlFor="answer">Your answer</label>
-          <textarea id="answer" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)} />
+          <textarea id="answer" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)}
+            aria-describedby="answer-length" />
+          <p id="answer-length" className={answer.length > MAX_ANSWER_CHARS ? 'error' : 'muted'}
+            style={{ textAlign: 'right', marginTop: 4 }} aria-live="polite">
+            {answer.length > MAX_ANSWER_CHARS * 0.9
+              ? `${answer.length.toLocaleString()} / ${MAX_ANSWER_CHARS.toLocaleString()} characters${answer.length > MAX_ANSWER_CHARS ? ': too long to save or submit' : ''}`
+              : ''}
+          </p>
+          {saveError && <p className="error" role="alert">{saveError}</p>}
           {error && <p className="error" role="alert">{error}</p>}
-          <button onClick={() => submit()} disabled={busy || !answer.trim()}>Submit answer</button>
+          <button onClick={() => submit()} disabled={busy || !answer.trim() || answer.length > MAX_ANSWER_CHARS}>Submit answer</button>
           <p className="muted">When the timer reaches zero, your answer is submitted automatically.</p>
         </>
       )}
@@ -183,6 +234,12 @@ export default function CandidatePage() {
 
       {view.state === 'expired' && (
         <div className="card"><p>The time limit for this assessment has passed and no answer was saved, so there is nothing to submit.</p></div>
+      )}
+      {view.state === 'revoked' && (
+        <div className="card"><p>This invite was withdrawn by the recruiter, so this link no longer works. If you think this is a mistake, contact them directly.</p></div>
+      )}
+      {view.state === 'link_expired' && (
+        <div className="card"><p>This invite link has expired because it wasn&apos;t opened in time. Ask the recruiter to send you a new one.</p></div>
       )}
     </div>
   );
