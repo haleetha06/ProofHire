@@ -25,9 +25,17 @@ export const userText = (req: LlmRequest) => (req.stablePrefix ?? '') + req.user
 export interface LlmProvider {
   /** Stored alongside every AI output so results are traceable. */
   readonly model: string;
-  /** Returns the raw text the model produced. May throw on network/API errors. */
-  complete(req: LlmRequest): Promise<string>;
+  /**
+   * Returns the raw text the model produced, or the text plus the model that actually answered (the API can fall
+   * back to another model, so it may differ from `model`). May throw on network/API errors.
+   */
+  complete(req: LlmRequest): Promise<string | LlmReply>;
 }
+
+export type LlmReply = { text: string; servedModel: string };
+
+/** Extra facts about a call that aren't part of its parsed result. */
+export type LlmCallMeta = { servedModel?: string };
 
 /** The model returned something we could not parse/validate, even after a retry. */
 export class LlmOutputError extends Error {}

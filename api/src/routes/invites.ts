@@ -207,14 +207,25 @@ invitesRouter.post('/invites/:id/resend', async (req, res) => {
 });
 
 // PATCH /invites/:id/decision -> the ONLY way a final status is ever set. No automatic decisions.
-const decisionBody = z.object({ status: z.enum(['advance', 'hold', 'reject']) });
+// A reject must say why (a person is turned away, so the reason has to exist for them and for an audit). Advance
+// and hold may carry one. (Before, one mis-click rejected a candidate with no reason and no confirmation.)
+const decisionBody = z
+  .object({
+    status: z.enum(['advance', 'hold', 'reject']),
+    reason: z.string().trim().max(2000).optional(),
+  })
+  .refine((d) => d.status !== 'reject' || (d.reason?.length ?? 0) >= 5, {
+    message: 'A reason (at least 5 characters) is required to reject a candidate',
+    path: ['reason'],
+  });
 
 invitesRouter.patch('/invites/:id/decision', async (req, res) => {
-  const { status } = decisionBody.parse(req.body);
+  const { status, reason } = decisionBody.parse(req.body);
+  const why = reason ? reason : null;
   const rid = recruiterId(req);
   const row = await withTransaction(async (db) => {
     const prev = await db.query(
-      `SELECT i.id, i.final_status, j.id AS job_id
+      `SELECT i.id, i.final_status, i.decision_reason, j.id AS job_id
          FROM invites i JOIN assessments a ON a.id = i.assessment_id JOIN jobs j ON j.id = a.job_id
         WHERE i.id = $1 AND j.recruiter_id = $2
         FOR UPDATE OF i`,
@@ -223,13 +234,14 @@ invitesRouter.patch('/invites/:id/decision', async (req, res) => {
     const old = prev.rows[0];
     if (!old) throw notFound();
     const { rows } = await db.query(
-      `UPDATE invites SET final_status = $2, decided_at = now() WHERE id = $1 RETURNING id, final_status, decided_at`,
-      [old.id, status],
+      `UPDATE invites SET final_status = $2, decision_reason = $3, decided_at = now() WHERE id = $1
+       RETURNING id, final_status, decision_reason, decided_at`,
+      [old.id, status, why],
     );
-    if (old.final_status !== status) {
+    if (old.final_status !== status || (old.decision_reason ?? null) !== why) {
       await recordEvent(db, {
         jobId: old.job_id, inviteId: old.id, actorId: rid, action: 'decision',
-        before: { status: old.final_status }, after: { status },
+        before: { status: old.final_status }, after: { status }, reason: why,
       });
     }
     return rows[0];

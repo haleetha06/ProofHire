@@ -51,7 +51,8 @@ export const ASSESSMENT_JSON_SCHEMA: Record<string, unknown> = {
 export async function generateAssessment(
   llm: LlmProvider,
   job: { title: string; description: string },
+  meta?: { servedModel?: string },
 ): Promise<Assessment> {
   const user = `Design an assessment for this job.\n<job_title>${job.title}</job_title>\n<job_description>\n${job.description}\n</job_description>`;
-  return callJson(llm, { purpose: 'generate_assessment', system: SYSTEM, user, schema: ASSESSMENT_JSON_SCHEMA }, assessmentSchema);
+  return callJson(llm, { purpose: 'generate_assessment', system: SYSTEM, user, schema: ASSESSMENT_JSON_SCHEMA }, assessmentSchema, meta);
 }

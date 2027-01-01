@@ -35,8 +35,9 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
 
   const llm = getLlm();
   let draft;
+  const meta: { servedModel?: string } = {};
   try {
-    draft = await generateAssessment(llm, job);
+    draft = await generateAssessment(llm, job, meta);
   } catch (err) {
     const msg = err instanceof LlmOutputError ? err.message : 'AI provider is unavailable. Please try again.';
     if (!(err instanceof LlmOutputError)) console.error('LLM error during generation:', (err as Error).message);
@@ -54,7 +55,7 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
      WHERE assessments.status = 'draft'
      RETURNING *`,
     [job.id, JSON.stringify(draft.skills), draft.task.title, draft.task.instructions,
-     draft.task.time_limit_minutes, JSON.stringify(draft.rubric), llm.model, ASSESSMENT_PROMPT_VERSION],
+     draft.task.time_limit_minutes, JSON.stringify(draft.rubric), meta.servedModel ?? llm.model, ASSESSMENT_PROMPT_VERSION],
   );
   if (!rows[0]) throw new HttpError(409, 'Assessment is approved and read-only');
   res.status(201).json(toAssessmentDto(rows[0]));

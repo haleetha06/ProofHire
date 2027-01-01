@@ -75,7 +75,7 @@ describe('AnthropicProvider request', () => {
     (provider as any).client = {
       beta: { messages: { create: async (params: unknown) => {
         sent.push(params);
-        return { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: '{"ok":true}' }] };
+        return { model: 'claude-opus-5-5', stop_reason: 'end_turn', usage, content: [{ type: 'text', text: '{"ok":true}' }] };
       } } },
     };
     return { provider, sent };
@@ -86,7 +86,7 @@ describe('AnthropicProvider request', () => {
     const p = buildEvaluationPrompt(input('an answer of several words here'));
     const out = await provider.complete({ purpose: 'evaluate_submission', ...p });
 
-    expect(out).toBe('{"ok":true}');
+    expect(out).toEqual({ text: '{"ok":true}', servedModel: 'claude-opus-5-5' });
     const req = sent[0];
     expect(req.model).toBe('claude-opus-5-5');
     expect(req.system).toEqual([{ type: 'text', text: p.system, cache_control: { type: 'ephemeral' } }]);

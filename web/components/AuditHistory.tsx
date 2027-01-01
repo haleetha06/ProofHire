@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 
 export type AuditEvent = {
   id: string;
-  action: 'score_override' | 'decision' | 'invite_created' | 'invite_revoked' | 'invite_resent' | 'assessment_approved' | 'evaluation_retried';
+  action: 'score_override' | 'decision' | 'invite_created' | 'invite_revoked' | 'invite_resent' | 'assessment_approved' | 'evaluation_retried' | 'names_revealed';
   subject_name: string | null;
   before_value: Record<string, unknown> | null;
   after_value: Record<string, unknown> | null;
@@ -21,6 +21,7 @@ export function describe(e: AuditEvent): string {
     case 'score_override': {
       const from = b.override_score ?? b.ai_score;
       const fromLabel = b.override_score == null ? `AI score ${from ?? 'none'}` : `override ${from}`;
+      if (a.override_score == null) return `${e.subject_name}: override ${from} undone (back to AI score ${b.ai_score ?? 'none'})`;
       return `${e.subject_name}: ${fromLabel} → ${a.override_score}`;
     }
     case 'decision':
@@ -30,6 +31,7 @@ export function describe(e: AuditEvent): string {
     case 'invite_resent': return 'New link sent (old link disabled)';
     case 'evaluation_retried': return 'AI evaluation retried';
     case 'assessment_approved': return 'Assessment approved';
+    case 'names_revealed': return 'Candidate names shown during review';
   }
 }
 

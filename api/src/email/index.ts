@@ -67,8 +67,8 @@ export function inviteEmail(p: { name: string; jobTitle: string; link: string; m
     `Hi ${p.name},`,
     '',
     `You're invited to complete a short work-sample task for the ${p.jobTitle} role.`,
-    `It takes up to ${p.minutes} minutes. The timer starts only when you click Start, and your draft saves as you go.`,
-    `A person reviews every answer and makes the decision; the AI only reads your answer text, never your name.`,
+    `It takes up to ${p.minutes} minutes. The timer starts only when you click Start. Your draft is saved every 30 seconds and when you leave the page.`,
+    `A person reviews every answer and makes the decision. The AI is given only your answer, not your name or email.`,
     '',
     `Start here: ${p.link}`,
     expiry,
@@ -77,8 +77,8 @@ export function inviteEmail(p: { name: string; jobTitle: string; link: string; m
   ].join('\n');
   const html = `<p>Hi ${escapeHtml(p.name)},</p>
 <p>You're invited to complete a short work-sample task for the <strong>${escapeHtml(p.jobTitle)}</strong> role.</p>
-<p>It takes up to ${p.minutes} minutes. The timer starts only when you click Start, and your draft saves as you go.
-A person reviews every answer and makes the decision; the AI only reads your answer text, never your name.</p>
+<p>It takes up to ${p.minutes} minutes. The timer starts only when you click Start. Your draft is saved every 30 seconds and when you leave the page.
+A person reviews every answer and makes the decision. The AI is given only your answer, not your name or email.</p>
 <p><a href="${escapeHtml(p.link)}">Start the task</a></p>
 <p style="color:#666">${escapeHtml(expiry)} This link is personal. Please do not share it.</p>`;
   return { subject: `Your work-sample task for ${p.jobTitle}`, text, html };

@@ -5,7 +5,13 @@
 //   processEvaluation(): claim pending -> running (atomic UPDATE), call the LLM, then complete/fail
 //                        ONLY if this worker still holds the claim. Nothing is ever deleted, so a completed
 //                        evaluation and the recruiter's overrides can't be wiped by a racing retry.
-//   sweepEvaluations(): re-queues stale 'running' rows (crashed process) and submissions with no evaluation.
+//   sweepEvaluations(): re-queues 'running' rows whose lease ran out (crashed process) and submissions with no
+//                       evaluation.
+//
+// Leases: a claim is held only while the worker keeps renewing lease_until (every LEASE_RENEW_MS). A server that
+// crashes or is redeployed stops renewing, so its rows stop counting against the concurrency cap within one lease
+// and the next sweep re-queues them. (Before, a dead row blocked a slot for 15 minutes, so a redeploy with a few
+// evaluations in flight could freeze all grading for a quarter of an hour.)
 //
 // At most config.evalConcurrency evaluations run at once per process, so a cohort whose timers all expire together
 // doesn't fire hundreds of simultaneous AI calls. If the provider still says "slow down" (429/529/5xx), the row
@@ -23,8 +29,12 @@ import { EvaluationInput } from './types';
 
 type Db = Pick<PoolClient | Pool, 'query'>;
 
-/** A 'running' evaluation older than this is assumed dead (worst case LLM time is ~12 min) and re-queued. */
+/** How long a claim lasts without renewal. Rows from before leases existed fall back to STALE_MINUTES. */
+export const LEASE_SECONDS = 120;
+const LEASE_RENEW_MS = 30_000;
 const STALE_MINUTES = 15;
+/** A row counts as held by a live worker while this is true. */
+const LIVE_CLAIM = `(lease_until > now() OR (lease_until IS NULL AND started_at > now() - make_interval(mins => ${STALE_MINUTES})))`;
 /** After this many provider "slow down" errors in a row, it counts as a real failure. A recruiter Retry resets it. */
 export const MAX_TRANSIENT_ATTEMPTS = 5;
 /** Advisory lock id that serializes claims across every API server sharing this database. */
@@ -95,17 +105,21 @@ export function resetThrottle() {
 
 /** Submissions queued or running in THIS process, so repeated sweeps don't queue the same one twice. */
 const queued = new Set<string>();
+/** Claims this process currently holds (evaluation id -> attempts), so a shutdown can hand them back. */
+const held = new Map<string, number>();
+/** Set on shutdown: no new claims; queued work stays pending in the database for another server. */
+let draining = false;
 
 /** Queues processing in the background (fire and forget). Errors are logged; the row stays recoverable. */
 export function kickEvaluation(submissionId: string): void {
-  if (queued.has(submissionId)) return;
+  if (draining || queued.has(submissionId)) return;
   queued.add(submissionId);
   const p: Promise<unknown> = (async () => {
     await acquireSlot();
     peakConcurrency = Math.max(peakConcurrency, active);
     let outcome: Awaited<ReturnType<typeof processEvaluation>> = 'skipped';
     try {
-      outcome = await processEvaluation(submissionId);
+      if (!draining) outcome = await processEvaluation(submissionId);
       if (outcome === 'completed') onSuccess();
       if (typeof outcome === 'object') onProviderBusy(outcome.retryAfterMs);
     } finally {
@@ -134,9 +148,45 @@ async function pullNext(): Promise<void> {
   rows.forEach((r) => kickEvaluation(r.submission_id));
 }
 
-/** Waits until every background evaluation started in this process has finished (tests, graceful shutdown). */
+/** Waits until every background evaluation started in this process has finished (tests). */
 export async function settleEvaluations(): Promise<void> {
   while (inFlight.size) await Promise.allSettled([...inFlight]);
+}
+
+/**
+ * Graceful shutdown. Stops taking work, lets evaluations that are already talking to the AI finish for up to
+ * `graceMs`, then hands any claim still held back to the queue so another server picks it up at once. Jobs that
+ * were only waiting for a slot never started and simply stay pending. (Before, shutdown waited for the whole
+ * local queue, which could be hundreds of jobs, and the platform killed the process mid-way.)
+ */
+export async function drainEvaluations(graceMs = 20_000): Promise<void> {
+  draining = true;
+  // Wake every waiter: each one sees `draining` and leaves without claiming anything.
+  while (waiting.length) {
+    active++;
+    waiting.shift()!();
+  }
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    settleEvaluations(),
+    new Promise<void>((r) => { timer = setTimeout(r, graceMs); }),
+  ]);
+  clearTimeout(timer);
+  await releaseHeldClaims();
+}
+
+async function releaseHeldClaims(): Promise<void> {
+  for (const [id, attempts] of held) {
+    await pool
+      .query(`UPDATE evaluations SET status = 'pending', lease_until = NULL WHERE id = $1 AND status = 'running' AND attempts = $2`, [id, attempts])
+      .catch((err) => console.error(`Could not release evaluation ${id}:`, (err as Error).message));
+  }
+  held.clear();
+}
+
+/** For tests: undo drainEvaluations(). */
+export function resumeEvaluations(): void {
+  draining = false;
 }
 
 /** How long the provider asked us to wait (Retry-After header), else a default cooldown. */
@@ -166,18 +216,15 @@ export async function processEvaluation(submissionId: string): Promise<'complete
   // only sees itself). If the cap is reached the job stays pending; the next finished job or sweep picks it up.
   const claim = await withTransaction(async (db) => {
     await db.query('SELECT pg_advisory_xact_lock($1)', [CLAIM_LOCK]);
-    const running = await db.query(
-      `SELECT count(*)::int AS n FROM evaluations
-        WHERE status = 'running' AND started_at > now() - make_interval(mins => $1)`,
-      [STALE_MINUTES],
-    );
+    const running = await db.query(`SELECT count(*)::int AS n FROM evaluations WHERE status = 'running' AND ${LIVE_CLAIM}`);
     if (running.rows[0].n >= config.evalConcurrency) return 'full' as const;
     return db.query(
       `UPDATE evaluations
-          SET status = 'running', started_at = now(), attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
+          SET status = 'running', started_at = now(), lease_until = now() + make_interval(secs => $4),
+              attempts = attempts + 1, model = $2, prompt_version = $3, error = NULL
         WHERE submission_id = $1 AND status = 'pending'
         RETURNING id, attempts, transient_attempts`,
-      [submissionId, llm.model, EVALUATION_PROMPT_VERSION],
+      [submissionId, llm.model, EVALUATION_PROMPT_VERSION, LEASE_SECONDS],
     );
   });
   if (claim === 'full') return 'deferred';
@@ -185,15 +232,43 @@ export async function processEvaluation(submissionId: string): Promise<'complete
   const { id: evaluationId, attempts, transient_attempts: transientSoFar } = claim.rows[0];
   // Every later write is conditional on still holding this exact claim.
   const stillOurs = `id = $1 AND status = 'running' AND attempts = $2`;
+  held.set(evaluationId, attempts);
+  // Keep the lease alive while the AI works (a slow grading can take minutes).
+  const renew = setInterval(() => {
+    pool
+      .query(`UPDATE evaluations SET lease_until = now() + make_interval(secs => $3) WHERE ${stillOurs}`, [evaluationId, attempts, LEASE_SECONDS])
+      .catch((err) => console.warn(`Lease renewal failed for ${submissionId}:`, (err as Error).message));
+  }, LEASE_RENEW_MS);
+  renew.unref();
+  try {
+    return await runClaimed(submissionId, evaluationId, attempts, transientSoFar, stillOurs);
+  } finally {
+    clearInterval(renew);
+    held.delete(evaluationId);
+  }
+}
 
-  const { rows } = await pool.query(
+async function runClaimed(
+  submissionId: string, evaluationId: string, attempts: number, transientSoFar: number, stillOurs: string,
+): Promise<'completed' | 'failed' | 'skipped' | { requeued: true; retryAfterMs: number }> {
+  const llm = getLlm();
+  let rows;
+  try {
+    ({ rows } = await pool.query(
     `SELECT s.answer_text, a.task_title, a.instructions, a.rubric
        FROM submissions s
        JOIN invites i ON i.id = s.invite_id
        JOIN assessments a ON a.id = i.assessment_id
       WHERE s.id = $1`,
     [submissionId],
-  );
+  ));
+  } catch (err) {
+    // A database hiccup before grading started: hand the claim back instead of leaving the row 'running'.
+    await pool
+      .query(`UPDATE evaluations SET status = 'pending', lease_until = NULL WHERE ${stillOurs}`, [evaluationId, attempts])
+      .catch(() => undefined); // if even this fails, the lease runs out and the sweep re-queues it
+    throw err;
+  }
   const input: EvaluationInput = {
     task: { title: rows[0].task_title, instructions: rows[0].instructions },
     rubric: rows[0].rubric,
@@ -208,7 +283,7 @@ export async function processEvaluation(submissionId: string): Promise<'complete
       // The provider is busy, not broken: put it back in the queue for the next sweep instead of failing it.
       console.warn(`Evaluation for ${submissionId} hit a provider limit (attempt ${attempts}); re-queued.`);
       await pool.query(
-        `UPDATE evaluations SET status = 'pending', error = NULL, transient_attempts = transient_attempts + 1 WHERE ${stillOurs}`,
+        `UPDATE evaluations SET status = 'pending', lease_until = NULL, error = NULL, transient_attempts = transient_attempts + 1 WHERE ${stillOurs}`,
         [evaluationId, attempts],
       );
       return { requeued: true, retryAfterMs: retryAfterMs(err) };
@@ -217,7 +292,7 @@ export async function processEvaluation(submissionId: string): Promise<'complete
       err instanceof LlmOutputError ? err.message : 'AI provider error. The recruiter can retry the evaluation.';
     console.error(`Evaluation failed for submission ${submissionId}:`, (err as Error).message);
     await pool.query(
-      `UPDATE evaluations SET status = 'failed', error = $3, completed_at = now() WHERE ${stillOurs}`,
+      `UPDATE evaluations SET status = 'failed', lease_until = NULL, error = $3, completed_at = now() WHERE ${stillOurs}`,
       [evaluationId, attempts, message.slice(0, 1000)],
     );
     return 'failed';
@@ -226,9 +301,10 @@ export async function processEvaluation(submissionId: string): Promise<'complete
   return withTransaction(async (db) => {
     const done = await db.query(
       `UPDATE evaluations
-          SET status = 'completed', ai_total = $3, scored_weight = $4, injection_suspected = $5, completed_at = now()
+          SET status = 'completed', ai_total = $3, scored_weight = $4, injection_suspected = $5, served_model = $6,
+              lease_until = NULL, completed_at = now()
         WHERE ${stillOurs} RETURNING id`,
-      [evaluationId, attempts, result.total, result.scoredWeight, result.injectionSuspected],
+      [evaluationId, attempts, result.total, result.scoredWeight, result.injectionSuspected, result.model],
     );
     if (!done.rows[0]) return 'skipped' as const; // lost the claim (re-queued as stale); the other worker owns it now
     for (const c of result.criteria) {
@@ -248,11 +324,7 @@ const SWEEP_BATCH = 1000;
 
 /** Recovers work after a crash or restart. Safe to call often and from several processes. */
 export async function sweepEvaluations(): Promise<number> {
-  await pool.query(
-    `UPDATE evaluations SET status = 'pending'
-      WHERE status = 'running' AND started_at < now() - make_interval(mins => $1)`,
-    [STALE_MINUTES],
-  );
+  await pool.query(`UPDATE evaluations SET status = 'pending', lease_until = NULL WHERE status = 'running' AND NOT ${LIVE_CLAIM}`);
   // Submissions that never got an evaluation row (e.g. created before migration 003 by a crashed request).
   await pool.query(
     `INSERT INTO evaluations (submission_id, status, model, prompt_version)

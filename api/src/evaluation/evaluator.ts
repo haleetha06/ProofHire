@@ -24,7 +24,8 @@ const llmOutputSchema = z.object({
 
 export async function evaluate(llm: LlmProvider, input: EvaluationInput): Promise<EvaluationResult> {
   const { system, stablePrefix, user, schema } = buildEvaluationPrompt(input);
-  const output = await callJson(llm, { purpose: 'evaluate_submission', system, stablePrefix, user, schema }, llmOutputSchema);
+  const meta: { servedModel?: string } = {};
+  const output = await callJson(llm, { purpose: 'evaluate_submission', system, stablePrefix, user, schema }, llmOutputSchema, meta);
 
   const injectionSuspected = looksLikeInjection(input.answer) || output.grader_manipulation;
   const byName = new Map(output.criteria.map((c) => [c.name.trim().toLowerCase(), c]));
@@ -64,7 +65,7 @@ export async function evaluate(llm: LlmProvider, input: EvaluationInput): Promis
   const total = weightedTotal(okScores);
 
   return {
-    model: llm.model,
+    model: meta.servedModel ?? llm.model,
     promptVersion: EVALUATION_PROMPT_VERSION,
     criteria,
     total,

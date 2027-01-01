@@ -23,11 +23,13 @@ type CriterionRow = {
 
 type Result = {
   invite_id: string;
-  candidate: { name: string; email: string };
+  /** Blind-review pseudonym. Names come only from POST /jobs/:id/reveal-names (audited). */
+  alias: string;
   submission: { id: string; answer_text: string; submitted_at: string; auto_submitted: boolean };
   evaluation: null | {
     status: 'pending' | 'running' | 'completed' | 'failed';
     model: string;
+    requested_model: string;
     prompt_version: string;
     ai_total: number | null;
     adjusted_total: number | null;
@@ -39,8 +41,12 @@ type Result = {
   criteria: CriterionRow[];
   ranking_status: 'ranked' | 'needs_review' | 'evaluating' | 'failed';
   rank: number | null;
+  tied: boolean;
   final_status: 'advance' | 'hold' | 'reject' | null;
+  decision_reason: string | null;
 };
+
+type Names = Record<string, { name: string; email: string }>;
 
 const GROUPS: { key: Result['ranking_status']; title: string; hint: string }[] = [
   { key: 'ranked', title: 'Ranked', hint: 'Every criterion has a verified AI score or your override, so these totals are comparable.' },
@@ -54,6 +60,7 @@ const fmt = (n: number | null | undefined) => (n === null || n === undefined ? '
 
 function OverrideForm({ c, onDone }: { c: CriterionRow; onDone: () => void }) {
   const [open, setOpen] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [score, setScore] = useState(c.override_score ?? c.ai_score ?? 3);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
@@ -71,7 +78,38 @@ function OverrideForm({ c, onDone }: { c: CriterionRow; onDone: () => void }) {
     }
   }
 
-  if (!open) return <button className="secondary" onClick={() => setOpen(true)}>Override</button>;
+  async function undo(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    try {
+      await api(`/criterion-scores/${c.id}/override`, { method: 'DELETE', body: { reason } });
+      setUndoing(false);
+      setReason('');
+      onDone();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  if (undoing) {
+    return (
+      <form onSubmit={undo}>
+        <label htmlFor={`u${c.id}`}>Why undo this override? (required)</label>
+        <textarea id={`u${c.id}`} required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} style={{ minHeight: 60 }} />
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit">Undo override</button>
+        <button type="button" className="secondary" onClick={() => setUndoing(false)}>Cancel</button>
+      </form>
+    );
+  }
+  if (!open) {
+    return (
+      <>
+        <button className="secondary" onClick={() => setOpen(true)}>Override</button>
+        {c.override_score !== null && <button className="secondary" onClick={() => setUndoing(true)}>Undo</button>}
+      </>
+    );
+  }
   return (
     <form onSubmit={save}>
       <label htmlFor={`s${c.id}`}>New score</label>
@@ -98,10 +136,16 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
   const [error, setError] = useState('');
   const ev = r.evaluation;
 
-  async function decide(status: 'advance' | 'hold' | 'reject') {
+  // Reject opens a reason box first: a person is being turned away, so the "why" has to be written down.
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+
+  async function decide(status: 'advance' | 'hold' | 'reject', reason?: string) {
     setError('');
     try {
-      await api(`/invites/${r.invite_id}/decision`, { method: 'PATCH', body: { status } });
+      await api(`/invites/${r.invite_id}/decision`, { method: 'PATCH', body: reason ? { status, reason } : { status } });
+      setRejecting(false);
+      setRejectReason('');
       refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -122,7 +166,8 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
     <div className="card">
       <div className="row">
         <div style={{ flex: 2 }}>
-          <strong>{r.rank ? `#${r.rank} · ` : ''}{label}</strong>
+          <strong>{r.rank ? `${r.tied ? '=' : '#'}${r.rank} · ` : ''}{label}</strong>
+          {r.tied && <span className="badge" title="Same total as another candidate. The order inside a tie is by submission time only.">tied</span>}
           <div className="muted">
             Submitted {new Date(r.submission.submitted_at).toLocaleString()}
             {r.submission.auto_submitted && ' · auto-submitted when time ran out'}
@@ -202,12 +247,31 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
               </div>
             </>
           )}
-          {ev && <p className="muted">Evaluated by {ev.model} · prompt {ev.prompt_version}</p>}
+          {ev && (
+            <p className="muted">
+              Evaluated by {ev.model}
+              {ev.requested_model && ev.requested_model !== ev.model && ` (requested ${ev.requested_model}; the provider used a fallback)`}
+              {' '}· prompt {ev.prompt_version}
+            </p>
+          )}
 
           <h3>Final decision (recruiter only)</h3>
-          <button onClick={() => decide('advance')}>Advance</button>
-          <button className="secondary" onClick={() => decide('hold')}>Hold</button>
-          <button className="danger" onClick={() => decide('reject')}>Reject</button>
+          {r.decision_reason && <p className="muted">Reason on record: {r.decision_reason}</p>}
+          {rejecting ? (
+            <form onSubmit={(e) => { e.preventDefault(); void decide('reject', rejectReason); }}>
+              <label htmlFor={`rj${r.invite_id}`}>Why are you rejecting {label}? (required, kept in the audit log)</label>
+              <textarea id={`rj${r.invite_id}`} required minLength={5} value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)} style={{ minHeight: 60 }} />
+              <button type="submit" className="danger">Confirm reject</button>
+              <button type="button" className="secondary" onClick={() => setRejecting(false)}>Cancel</button>
+            </form>
+          ) : (
+            <>
+              <button onClick={() => decide('advance')}>Advance</button>
+              <button className="secondary" onClick={() => decide('hold')}>Hold</button>
+              <button className="danger" onClick={() => setRejecting(true)}>Reject…</button>
+            </>
+          )}
           {error && <p className="error" role="alert">{error}</p>}
           <AuditHistory key={historyKey} jobId={jobId} inviteId={r.invite_id} />
         </div>
@@ -219,6 +283,8 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
 export default function ResultsPage() {
   const { id } = useParams<{ id: string }>();
   const [data, setData] = useState<{ label: string; results: Result[] } | null>(null);
+  // Names are fetched only when the recruiter asks (the API records that in the audit log).
+  const [names, setNames] = useState<Names | null>(null);
   const [showNames, setShowNames] = useState(false);
   const [error, setError] = useState('');
 
@@ -226,6 +292,19 @@ export default function ResultsPage() {
     api<{ label: string; results: Result[] }>(`/jobs/${id}/results`).then(setData).catch((e) => setError(e.message));
   }, [id]);
   useEffect(() => { load(); }, [load]);
+
+  async function toggleNames(on: boolean) {
+    setError('');
+    if (on && !names) {
+      try {
+        setNames(await api<Names>(`/jobs/${id}/reveal-names`, { method: 'POST' }));
+      } catch (e) {
+        setError((e as Error).message);
+        return;
+      }
+    }
+    setShowNames(on);
+  }
 
   // While any AI evaluation is queued or running, refresh every 4 s.
   const evaluating = !!data?.results.some((r) => r.ranking_status === 'evaluating');
@@ -242,8 +321,8 @@ export default function ResultsPage() {
       <h1>Results</h1>
       <p className="notice"><strong>Decision support only.</strong> {data?.label ?? ''} Only candidates whose every criterion has a verified score (or your override) are ranked, so totals are always comparable.</p>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 400 }}>
-        <input type="checkbox" style={{ width: 'auto' }} checked={showNames} onChange={(e) => setShowNames(e.target.checked)} />
-        Show candidate names (hidden by default to reduce bias)
+        <input type="checkbox" style={{ width: 'auto' }} checked={showNames} onChange={(e) => void toggleNames(e.target.checked)} />
+        Show candidate names (hidden by default to reduce bias; showing them is recorded in the history)
       </label>
       {error && <p className="error" role="alert">{error}</p>}
       {data && data.results.length === 0 && <p className="muted">No submissions yet.</p>}
@@ -258,7 +337,7 @@ export default function ResultsPage() {
               <ResultCard
                 key={r.invite_id}
                 r={r}
-                label={showNames ? `${r.candidate.name} (${r.candidate.email})` : `Candidate ${r.submission.id.slice(0, 6)}`}
+                label={showNames && names?.[r.invite_id] ? `${names[r.invite_id].name} (${names[r.invite_id].email})` : r.alias}
                 reload={load}
                 jobId={id}
               />

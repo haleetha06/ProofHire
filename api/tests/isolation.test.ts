@@ -41,7 +41,7 @@ describe('recruiter data isolation', () => {
       ['get', `/jobs/${jobId}/invites`],
       ['get', `/jobs/${jobId}/results`],
       ['patch', `/criterion-scores/${criterionId}/override`, { score: 1, reason: 'sabotage attempt' }],
-      ['patch', `/invites/${inviteId}/decision`, { status: 'reject' }],
+      ['patch', `/invites/${inviteId}/decision`, { status: 'reject', reason: 'not a fit for the role' }],
       ['post', `/submissions/${submissionId}/evaluate`],
     ];
     for (const [method, url, body] of attempts) {

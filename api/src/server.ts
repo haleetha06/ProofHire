@@ -1,7 +1,7 @@
 import { createApp } from './app';
 import { config } from './config';
 import { pool } from './db/pool';
-import { settleEvaluations, sweepEvaluations } from './evaluation/store';
+import { drainEvaluations, sweepEvaluations } from './evaluation/store';
 import { autoSubmitExpired } from './session/autosubmit';
 
 const SWEEP_MS = 60_000;
@@ -26,12 +26,13 @@ const server = createApp().listen(config.port, () => {
 });
 const timer = setInterval(sweep, SWEEP_MS);
 
-// Graceful shutdown: stop accepting requests, let running evaluations finish, close the pool.
+// Graceful shutdown: stop accepting requests, give in-progress evaluations a short grace period, hand the rest
+// back to the queue, close the pool.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, async () => {
     clearInterval(timer);
     server.close();
-    await settleEvaluations();
+    await drainEvaluations();
     await pool.end();
     process.exit(0);
   });

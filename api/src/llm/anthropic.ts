@@ -1,6 +1,6 @@
 // Real provider: Anthropic Claude via the official SDK. Key comes from ANTHROPIC_API_KEY (never hard-coded).
 import Anthropic from '@anthropic-ai/sdk';
-import { LlmProvider, LlmRequest } from './types';
+import { LlmProvider, LlmReply, LlmRequest } from './types';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -15,7 +15,7 @@ export class AnthropicProvider implements LlmProvider {
     this.client = new Anthropic({ apiKey, timeout: 120_000, maxRetries: 2 });
   }
 
-  async complete(req: LlmRequest): Promise<string> {
+  async complete(req: LlmRequest): Promise<LlmReply> {
     // Cache breakpoint 1: the system prompt (same for every request of this purpose).
     // Cache breakpoint 2: the stable prefix of the user message (e.g. one job's task + rubric, shared by every
     // candidate). Only the candidate's answer after it is new input on later calls. Prefixes under the model's
@@ -51,8 +51,8 @@ export class AnthropicProvider implements LlmProvider {
 
     if (response.stop_reason === 'refusal') throw new Error('LLM declined the request');
     // A reply cut off by max_tokens is incomplete JSON; callJson treats it as invalid output and retries once.
-    return response.content
-      .map((block) => (block.type === 'text' ? block.text : ''))
-      .join('');
+    const text = response.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    // response.model is the model that answered: with fallbacks enabled it can differ from the one requested.
+    return { text, servedModel: response.model ?? this.model };
   }
 }
