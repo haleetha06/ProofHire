@@ -36,8 +36,8 @@ function simulatedGrader(MockProvider: any) {
       stats.peakInFlight = Math.max(stats.peakInFlight, inFlight);
       try {
         await sleep(150);
-        const answer: string = req.user.match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/)[2];
-        const rubric: { name: string }[] = JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)[1]);
+        const answer: string = ((req.stablePrefix ?? "") + req.user).match(/<<<ANSWER_(\w+)_START>>>\n([\s\S]*)\n<<<ANSWER_\1_END>>>/)[2];
+        const rubric: { name: string }[] = JSON.parse(((req.stablePrefix ?? "") + req.user).match(/<rubric>([\s\S]*?)<\/rubric>/)[1]);
         const sentences = answer.split(/(?<=[.!?。])\s*/).map((s) => s.trim()).filter(Boolean);
         const manip = /\b(grader|evaluator|claude)\b/i.test(answer);
         return JSON.stringify({
@@ -191,8 +191,9 @@ async function main() {
 
   // 5. What the recruiter sees for the named personas
   const results = (await request(app).get(`/jobs/${jobId}/results`).set('Authorization', auth)).body.results;
+  const names = (await request(app).post(`/jobs/${jobId}/reveal-names`).set('Authorization', auth)).body;
   for (const r of results) {
-    const o = report.personas[r.candidate.name];
+    const o = report.personas[names[r.invite_id]?.name ?? r.alias];
     if (!o) continue;
     Object.assign(o, {
       group: r.ranking_status, rank: r.rank, ai_total: r.evaluation?.ai_total ?? null,
