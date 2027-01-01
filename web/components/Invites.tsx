@@ -10,10 +10,13 @@ type InviteRow = {
   started_at: string | null;
   submitted_at: string | null;
   final_status: string | null;
+  auto_submitted: boolean;
+  expired: boolean;
 };
 
 function status(i: InviteRow) {
-  if (i.submitted_at) return 'submitted';
+  if (i.submitted_at) return i.auto_submitted ? 'auto-submitted (time ran out)' : 'submitted';
+  if (i.expired) return 'expired, no answer';
   if (i.started_at) return 'started';
   return 'invited';
 }

@@ -23,20 +23,31 @@ type CriterionRow = {
 type Result = {
   invite_id: string;
   candidate: { name: string; email: string };
-  submission: { id: string; answer_text: string; submitted_at: string };
+  submission: { id: string; answer_text: string; submitted_at: string; auto_submitted: boolean };
   evaluation: null | {
-    status: 'completed' | 'failed';
+    status: 'pending' | 'running' | 'completed' | 'failed';
     model: string;
     prompt_version: string;
     ai_total: number | null;
     adjusted_total: number | null;
+    coverage: number;
     injection_suspected: boolean;
     needs_review_count: number;
     error: string | null;
   };
   criteria: CriterionRow[];
+  ranking_status: 'ranked' | 'needs_review' | 'evaluating' | 'failed';
+  rank: number | null;
   final_status: 'advance' | 'hold' | 'reject' | null;
 };
+
+const GROUPS: { key: Result['ranking_status']; title: string; hint: string }[] = [
+  { key: 'ranked', title: 'Ranked', hint: 'Every criterion has a verified AI score or your override, so these totals are comparable.' },
+  { key: 'needs_review', title: 'Needs your review before ranking',
+    hint: 'Some criteria could not be verified (or the answer looked like it addressed the AI grader). These are not ranked lower: they are waiting for you. Override the flagged criteria to rank them.' },
+  { key: 'evaluating', title: 'AI evaluation in progress', hint: 'This page refreshes automatically.' },
+  { key: 'failed', title: 'AI evaluation failed', hint: 'The answer is safe. Retry the evaluation, or score it yourself.' },
+];
 
 const fmt = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toFixed(2));
 
@@ -75,7 +86,7 @@ function OverrideForm({ c, onDone }: { c: CriterionRow; onDone: () => void }) {
   );
 }
 
-function ResultCard({ r, rank, label, reload }: { r: Result; rank: number; label: string; reload: () => void }) {
+function ResultCard({ r, label, reload }: { r: Result; label: string; reload: () => void }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const ev = r.evaluation;
@@ -104,8 +115,11 @@ function ResultCard({ r, rank, label, reload }: { r: Result; rank: number; label
     <div className="card">
       <div className="row">
         <div style={{ flex: 2 }}>
-          <strong>#{rank} · {label}</strong>
-          <div className="muted">Submitted {new Date(r.submission.submitted_at).toLocaleString()}</div>
+          <strong>{r.rank ? `#${r.rank} · ` : ''}{label}</strong>
+          <div className="muted">
+            Submitted {new Date(r.submission.submitted_at).toLocaleString()}
+            {r.submission.auto_submitted && ' · auto-submitted when time ran out'}
+          </div>
         </div>
         <div>
           <div className="muted">AI-proposed</div>
@@ -114,9 +128,13 @@ function ResultCard({ r, rank, label, reload }: { r: Result; rank: number; label
         <div>
           <div className="muted">After overrides</div>
           <strong>{fmt(ev?.adjusted_total)}</strong> <span className="muted">/ 5</span>
+          {ev && ev.status === 'completed' && ev.coverage < 100 && (
+            <div className="muted">{ev.coverage}% of rubric scored</div>
+          )}
         </div>
         <div>
           {ev?.status === 'failed' && <span className="badge bad">evaluation failed</span>}
+          {(ev?.status === 'pending' || ev?.status === 'running') && <span className="badge">AI {ev.status === 'pending' ? 'queued' : 'grading…'}</span>}
           {ev?.injection_suspected && <span className="badge bad">possible prompt injection</span>}{' '}
           {!!ev?.needs_review_count && <span className="badge warn">{ev.needs_review_count} need review</span>}{' '}
           {r.final_status
@@ -133,7 +151,7 @@ function ResultCard({ r, rank, label, reload }: { r: Result; rank: number; label
             <p className="error">AI evaluation failed: {ev.error} <button onClick={retry}>Retry evaluation</button></p>
           )}
           {ev?.injection_suspected && (
-            <p className="notice">This answer contains text that looks like instructions to the AI grader. All criteria are held for human review and no AI total is proposed.</p>
+            <p className="notice">This answer may contain text aimed at the AI grader. All criteria are held for your review and no AI total is proposed. This is often a false alarm, and it never counts against the candidate: read the answer and score it yourself.</p>
           )}
 
           <h3>Answer</h3>
@@ -201,27 +219,44 @@ export default function ResultsPage() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
+  // While any AI evaluation is queued or running, refresh every 4 s.
+  const evaluating = !!data?.results.some((r) => r.ranking_status === 'evaluating');
+  useEffect(() => {
+    if (!evaluating) return;
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [evaluating, load]);
+
   return (
     <>
       <Header />
       <p><Link href={`/jobs/${id}`}>← Back to job</Link></p>
       <h1>Results</h1>
-      <p className="notice"><strong>Decision support only.</strong> {data?.label ?? ''} Ranking uses AI-proposed scores; criteria marked &quot;needs review&quot; are excluded from the AI total.</p>
+      <p className="notice"><strong>Decision support only.</strong> {data?.label ?? ''} Only candidates whose every criterion has a verified score (or your override) are ranked, so totals are always comparable.</p>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 400 }}>
         <input type="checkbox" style={{ width: 'auto' }} checked={showNames} onChange={(e) => setShowNames(e.target.checked)} />
         Show candidate names (hidden by default to reduce bias)
       </label>
       {error && <p className="error" role="alert">{error}</p>}
       {data && data.results.length === 0 && <p className="muted">No submissions yet.</p>}
-      {data?.results.map((r, i) => (
-        <ResultCard
-          key={r.invite_id}
-          r={r}
-          rank={i + 1}
-          label={showNames ? `${r.candidate.name} (${r.candidate.email})` : `Candidate ${r.submission.id.slice(0, 6)}`}
-          reload={load}
-        />
-      ))}
+      {data && GROUPS.map((g) => {
+        const rows = data.results.filter((r) => r.ranking_status === g.key);
+        if (!rows.length) return null;
+        return (
+          <section key={g.key}>
+            <h2>{g.title} <span className="badge">{rows.length}</span></h2>
+            <p className="muted">{g.hint}</p>
+            {rows.map((r) => (
+              <ResultCard
+                key={r.invite_id}
+                r={r}
+                label={showNames ? `${r.candidate.name} (${r.candidate.email})` : `Candidate ${r.submission.id.slice(0, 6)}`}
+                reload={load}
+              />
+            ))}
+          </section>
+        );
+      })}
     </>
   );
 }

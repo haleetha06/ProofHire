@@ -1,7 +1,7 @@
-import { app, request, resetDb, pool, newRecruiter, createJob, createEvaluatedSubmission } from './helpers';
+import { app, request, resetDb, pool, newRecruiter, createJob, createEvaluatedSubmission, closeDb } from './helpers';
 
 beforeEach(resetDb);
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 describe('recruiter data isolation', () => {
   it('requires auth', async () => {

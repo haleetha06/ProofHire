@@ -1,7 +1,7 @@
-import { app, request, resetDb, pool, newRecruiter, createInvite, createJob } from './helpers';
+import { app, request, resetDb, pool, newRecruiter, createInvite, createJob, closeDb } from './helpers';
 
 beforeEach(resetDb);
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 const ANSWER = 'I would start by clarifying requirements. Then I would design the API and write tests first.';
 

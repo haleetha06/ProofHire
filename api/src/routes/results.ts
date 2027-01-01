@@ -5,19 +5,32 @@ import { pool } from '../db/pool';
 import { HttpError, notFound } from '../errors';
 import { recruiterId } from '../middleware/auth';
 import { getOwnedJob, idParam } from '../db/ownership';
-import { weightedTotal } from '../evaluation/verify';
-import { evaluateAndStore } from '../evaluation/store';
+import { scoredWeight, weightedTotal } from '../evaluation/verify';
+import { kickEvaluation, requeueFailed } from '../evaluation/store';
+import { autoSubmitExpired } from '../session/autosubmit';
 
 export const resultsRouter = Router();
 
+/**
+ * Where a submission sits on the results page.
+ *  ranked       every criterion has a usable score (verified AI score or recruiter override) -> comparable total
+ *  needs_review at least one criterion needs a human before a total exists. NOT ranked below anyone:
+ *               it is shown in its own group, so an answer flagged by a false positive is never buried.
+ *  evaluating   AI grading is queued or running
+ *  failed       AI grading failed; the recruiter can retry
+ */
+type RankingStatus = 'ranked' | 'needs_review' | 'evaluating' | 'failed';
+const GROUP_ORDER: Record<RankingStatus, number> = { ranked: 0, needs_review: 1, evaluating: 2, failed: 3 };
+
 resultsRouter.get('/jobs/:id/results', async (req, res) => {
   const job = await getOwnedJob(recruiterId(req), idParam(req.params.id));
+  await autoSubmitExpired({ jobId: job.id }); // expired sessions with a saved draft show up here
 
   const { rows: subs } = await pool.query(
     `SELECT i.id AS invite_id, c.name, c.email, i.final_status, i.decided_at,
-            s.id AS submission_id, s.answer_text, s.submitted_at,
+            s.id AS submission_id, s.answer_text, s.submitted_at, s.auto_submitted,
             e.id AS evaluation_id, e.status AS evaluation_status, e.model, e.prompt_version,
-            e.ai_total, e.injection_suspected, e.error
+            e.ai_total, e.scored_weight, e.injection_suspected, e.error, e.attempts
        FROM invites i
        JOIN assessments a ON a.id = i.assessment_id
        JOIN candidates c ON c.id = i.candidate_id
@@ -42,33 +55,59 @@ resultsRouter.get('/jobs/:id/results', async (req, res) => {
       .filter((c) => c.evaluation_id === s.evaluation_id)
       .map((c) => ({
         ...c,
-        // Score used for the adjusted total: recruiter override wins; needs_review counts only if overridden.
+        // Recruiter override wins; a needs_review AI score only counts once a human has overridden it.
         effective_score: c.override_score ?? (c.status === 'ok' ? c.ai_score : null),
       }));
+    const effective = criteria.map((c) => ({ weight: c.weight, score: c.effective_score }));
+    const adjustedTotal = criteria.length ? weightedTotal(effective) : null;
+    const status: string | undefined = s.evaluation_status;
+
+    const ranking_status: RankingStatus =
+      status === 'failed' ? 'failed'
+      : status !== 'completed' ? 'evaluating'
+      : adjustedTotal === null ? 'needs_review'
+      : 'ranked';
+
     return {
       invite_id: s.invite_id,
       candidate: { name: s.name, email: s.email },
-      submission: { id: s.submission_id, answer_text: s.answer_text, submitted_at: s.submitted_at },
+      submission: {
+        id: s.submission_id, answer_text: s.answer_text, submitted_at: s.submitted_at,
+        auto_submitted: s.auto_submitted,
+      },
       evaluation: s.evaluation_id
         ? {
-            status: s.evaluation_status,
+            status,
             model: s.model,
             prompt_version: s.prompt_version,
+            attempts: s.attempts,
+            // AI-only total: proposed only when every criterion passed verification.
             ai_total: s.ai_total === null ? null : Number(s.ai_total),
-            adjusted_total: weightedTotal(criteria.map((c) => ({ weight: c.weight, score: c.effective_score }))),
+            // Total after recruiter overrides. null until every criterion has a usable score.
+            adjusted_total: adjustedTotal,
+            // % of rubric weight that has a usable score right now (AI-verified or overridden).
+            coverage: criteria.length ? scoredWeight(effective) : 0,
             injection_suspected: s.injection_suspected,
             needs_review_count: criteria.filter((c) => c.status === 'needs_review' && c.override_score === null).length,
             error: s.error,
           }
         : null,
       criteria,
+      ranking_status,
+      rank: null as number | null,
       final_status: s.final_status,
       decided_at: s.decided_at,
     };
   });
 
-  // Rank by the AI-proposed score (decision support only). Unscored submissions go last.
-  results.sort((a, b) => (b.evaluation?.ai_total ?? -1) - (a.evaluation?.ai_total ?? -1));
+  // Rank ONLY complete, comparable totals (human overrides included). Ties: earlier submission first.
+  results.sort((a, b) =>
+    GROUP_ORDER[a.ranking_status] - GROUP_ORDER[b.ranking_status] ||
+    (b.evaluation?.adjusted_total ?? 0) - (a.evaluation?.adjusted_total ?? 0) ||
+    new Date(a.submission.submitted_at).getTime() - new Date(b.submission.submitted_at).getTime(),
+  );
+  let rank = 0;
+  for (const r of results) if (r.ranking_status === 'ranked') r.rank = ++rank;
 
   res.json({
     label: 'Decision support only. AI scores are proposals; the recruiter makes every final decision.',
@@ -96,7 +135,8 @@ resultsRouter.patch('/criterion-scores/:id/override', async (req, res) => {
   res.json(rows[0]);
 });
 
-// Retry an evaluation that FAILED (e.g. provider outage). Completed evaluations are never overwritten.
+// Retry an evaluation that FAILED (e.g. provider outage). It goes back on the queue; the response does not wait.
+// Completed and in-progress evaluations are never touched.
 resultsRouter.post('/submissions/:id/evaluate', async (req, res) => {
   const { rows } = await pool.query(
     `SELECT s.id, e.status
@@ -109,7 +149,11 @@ resultsRouter.post('/submissions/:id/evaluate', async (req, res) => {
     [idParam(req.params.id), recruiterId(req)],
   );
   if (!rows[0]) throw notFound();
-  if (rows[0].status === 'completed') throw new HttpError(409, 'Evaluation already completed');
-  const status = await evaluateAndStore(rows[0].id);
-  res.json({ status });
+  if (!(await requeueFailed(rows[0].id))) {
+    throw new HttpError(409, rows[0].status === 'completed'
+      ? 'Evaluation already completed'
+      : 'Evaluation is already in progress');
+  }
+  kickEvaluation(rows[0].id);
+  res.status(202).json({ status: 'pending' });
 });

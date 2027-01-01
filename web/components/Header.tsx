@@ -5,7 +5,7 @@ import { setToken } from '@/lib/api';
 export default function Header() {
   function logout() {
     setToken(null);
-    window.location.href = '/';
+    window.location.href = '/login';
   }
   return (
     <div className="header">

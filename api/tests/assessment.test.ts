@@ -1,11 +1,11 @@
-import { app, request, resetDb, pool, newRecruiter, createJob } from './helpers';
+import { app, request, resetDb, pool, newRecruiter, createJob, closeDb } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { LlmProvider } from '../src/llm/types';
 import { MockProvider } from '../src/llm/mock';
 
 beforeEach(resetDb);
 afterEach(() => setLlmForTests(null));
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 describe('assessment generation, editing, approval', () => {
   it('generates a valid draft with rubric weights summing to 100', async () => {

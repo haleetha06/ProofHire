@@ -20,8 +20,8 @@ The goal is that **no answer can earn an automatic top score through instruction
 | 3 | Iterate over **our** rubric | `evaluator.ts` | The model adding, renaming, or dropping criteria (missing ones → `needs_review`) |
 | 4 | Evidence must be an exact substring of the answer | `verify.ts` → `unverifiedQuotes` | Invented justifications |
 | 5 | Score clamp to integer 1–5 | `verify.ts` → `clampScore` | 9/5, 0, NaN |
-| 6 | Injection-phrase detector on the answer and on the evidence | `verify.ts` → `looksLikeInjection` | A compromised model that obeys and quotes the injection itself as "evidence" |
-| 7 | `needs_review` criteria are excluded from the AI total; if every criterion needs review, `ai_total` is NULL | `evaluator.ts`, `weightedTotal` | Unverified scores influencing the ranking |
+| 6 | Injection-phrase detector on the answer and on the evidence, plus the model's own `grader_manipulation` flag | `verify.ts` → `looksLikeInjection`, `evaluator.ts` | A compromised model that obeys and quotes the injection itself as "evidence"; paraphrased attempts |
+| 7 | Any `needs_review` criterion means no AI total; the answer goes to a separate "needs your review" group (not ranked lower) | `evaluator.ts`, `weightedTotal`, `routes/results.ts` | Unverified scores influencing the ranking, and false positives burying honest candidates |
 | 8 | Human review: decision-support label, visible evidence, overrides with a required reason, recruiter-only decision | `routes/results.ts`, results UI | Anything the layers above miss |
 
 ## Why the evidence check alone isn't enough
@@ -32,7 +32,8 @@ and quotes the injection.
 
 ## Trade-offs
 
-- The regex detector produces false positives, for example an answer that discusses system prompts for an LLM-engineering role.
-  The consequence is a human review, never a penalty, which is the safe direction.
+- The regex patterns require text that addresses the grader or the score of "this answer", so ordinary technical writing
+  ("all 5/5 tests pass", "the system prompt for our bot") is not flagged. `tests/fixes.test.ts` keeps a list of such sentences.
+  Any remaining false positive costs a human review, never a lower rank.
 - It produces false negatives on paraphrased attacks. Layers 1–5 and human review still apply.
 - Future improvement: a separate classifier call that labels "instructions aimed at the grader" without seeing the rubric.

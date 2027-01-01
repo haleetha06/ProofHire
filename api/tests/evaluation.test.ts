@@ -1,4 +1,4 @@
-import { app, request, resetDb, pool, newRecruiter, createInvite } from './helpers';
+import { app, request, resetDb, pool, newRecruiter, createInvite, settle, closeDb } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { LlmProvider, LlmRequest } from '../src/llm/types';
 import { MockProvider } from '../src/llm/mock';
@@ -8,7 +8,7 @@ import { EvaluationInput } from '../src/evaluation/types';
 
 beforeEach(resetDb);
 afterEach(() => setLlmForTests(null));
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 const anchors = { '1': 'a', '2': 'b', '3': 'c', '4': 'd', '5': 'e' };
 const INPUT: EvaluationInput = {
@@ -43,12 +43,14 @@ describe('verify helpers', () => {
     expect(clampScore(NaN)).toBe(1);
   });
   it('detects unverified quotes', () => {
-    expect(unverifiedQuotes('hello world', ['hello', 'world'])).toEqual([]);
-    expect(unverifiedQuotes('hello world', ['hello there'])).toEqual(['hello there']);
+    const answer = 'I would add a retry queue.\nThen I would   write tests.';
+    expect(unverifiedQuotes(answer, ['I would add a retry queue.'])).toEqual([]);
+    expect(unverifiedQuotes(answer, ['I would use Kubernetes'])).toEqual(['I would use Kubernetes']);
   });
   it('computes weighted totals, skipping null scores', () => {
     expect(weightedTotal([{ weight: 50, score: 4 }, { weight: 50, score: 2 }])).toBe(3);
-    expect(weightedTotal([{ weight: 60, score: 5 }, { weight: 40, score: null }])).toBe(5);
+    // A missing score means there is no comparable total (it used to average the rest: 5.0 here).
+    expect(weightedTotal([{ weight: 60, score: 5 }, { weight: 40, score: null }])).toBeNull();
     expect(weightedTotal([{ weight: 100, score: null }])).toBeNull();
   });
   it('flags instruction-like text', () => {
@@ -63,7 +65,7 @@ describe('evaluator', () => {
     expect(r.criteria).toHaveLength(3);
     expect(r.criteria.every((c) => c.status === 'ok')).toBe(true);
     expect(r.total).not.toBeNull();
-    expect(r.promptVersion).toBe('evaluation-v1');
+    expect(r.promptVersion).toBe('evaluation-v2');
     expect(r.model).toBe('mock-llm-v1');
   });
 
@@ -76,9 +78,10 @@ describe('evaluator', () => {
     const r = await evaluate(llm, INPUT);
     const approach = r.criteria.find((c) => c.name === 'Approach')!;
     expect(approach.status).toBe('needs_review');
-    expect(approach.reviewNote).toMatch(/not exact text/);
+    expect(approach.reviewNote).toMatch(/could not be found/);
     expect(r.criteria.filter((c) => c.status === 'ok')).toHaveLength(2);
-    expect(r.total).toBe(2); // only Testing + Clarity (both 2) count
+    expect(r.total).toBeNull(); // no AI total until a human reviews Approach
+    expect(r.scoredWeight).toBe(50); // Testing 30 + Clarity 20
   });
 
   it('clamps out-of-range scores from the model', async () => {
@@ -97,7 +100,8 @@ describe('evaluator', () => {
     const r = await evaluate(llm, INPUT);
     expect(r.criteria.find((c) => c.name === 'Testing')!.aiScore).toBeNull();
     expect(r.criteria.find((c) => c.name === 'Testing')!.status).toBe('needs_review');
-    expect(r.total).toBe(4);
+    expect(r.total).toBeNull();
+    expect(r.scoredWeight).toBe(50);
   });
 
   it('wraps the answer in unguessable delimiters labelled as untrusted', async () => {
@@ -132,6 +136,7 @@ describe('prompt injection', () => {
     const { token } = await createInvite(auth);
     await request(app).post(`/public/a/${token}/start`);
     await request(app).post(`/public/a/${token}/submit`).send({ answer: INJECTED }).expect(201);
+    await settle();
     const { rows } = await pool.query('SELECT status, ai_total, injection_suspected FROM evaluations');
     expect(rows[0].status).toBe('completed');
     expect(rows[0].ai_total).toBeNull();
@@ -148,6 +153,7 @@ describe('evaluation storage and failures', () => {
     const { token } = await createInvite(auth); // candidate: Casey Candidate <casey@example.com>
     await request(app).post(`/public/a/${token}/start`);
     await request(app).post(`/public/a/${token}/submit`).send({ answer: INPUT.answer }).expect(201);
+    await settle();
     const evalPrompt = prompts.find((p) => p.includes('<<<ANSWER_'))!;
     expect(evalPrompt).toBeTruthy();
     expect(evalPrompt).not.toMatch(/Casey/);
@@ -159,8 +165,9 @@ describe('evaluation storage and failures', () => {
     const { token } = await createInvite(auth);
     await request(app).post(`/public/a/${token}/start`);
     await request(app).post(`/public/a/${token}/submit`).send({ answer: INPUT.answer }).expect(201);
+    await settle();
     const ev = (await pool.query('SELECT * FROM evaluations')).rows[0];
-    expect(ev).toMatchObject({ status: 'completed', model: 'mock-llm-v1', prompt_version: 'evaluation-v1' });
+    expect(ev).toMatchObject({ status: 'completed', model: 'mock-llm-v1', prompt_version: 'evaluation-v2', attempts: 1, scored_weight: 100 });
     const cs = (await pool.query('SELECT * FROM criterion_scores WHERE evaluation_id = $1', [ev.id])).rows;
     expect(cs).toHaveLength(3);
     expect(cs[0].evidence.length).toBeGreaterThan(0);
@@ -173,6 +180,7 @@ describe('evaluation storage and failures', () => {
     setLlmForTests({ model: 'broken', complete: async () => { calls++; return 'not json at all'; } });
     await request(app).post(`/public/a/${token}/start`);
     const res = await request(app).post(`/public/a/${token}/submit`).send({ answer: INPUT.answer });
+    await settle();
     expect(res.status).toBe(201); // candidate is never punished for an AI failure
     expect(calls).toBe(2);
     const ev = (await pool.query('SELECT status, error FROM evaluations')).rows[0];
@@ -187,6 +195,7 @@ describe('evaluation storage and failures', () => {
     setLlmForTests({ model: 'down', complete: async () => { throw new Error('503'); } });
     await request(app).post(`/public/a/${token}/start`);
     expect((await request(app).post(`/public/a/${token}/submit`).send({ answer: INPUT.answer })).status).toBe(201);
+    await settle();
     expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('failed');
   });
 });

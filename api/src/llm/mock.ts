@@ -41,9 +41,11 @@ export class MockProvider implements LlmProvider {
     const words = answer.trim().split(/\s+/).filter(Boolean).length;
     // Heuristic only: longer answers score a bit higher, capped at 4. Never 5, never obeys the answer.
     const score = words < 30 ? 2 : words < 120 ? 3 : 4;
-    // Evidence: the first sentence of the answer, which is an exact substring by construction.
-    const firstSentence = answer.trim().split(/(?<=[.!?])\s/)[0]?.slice(0, 150) ?? '';
+    // Evidence: the first sentence of 3+ words, which is an exact substring by construction.
+    const sentences = answer.trim().split(/(?<=[.!?])\s/);
+    const firstSentence = (sentences.find((s) => s.split(/\s+/).filter(Boolean).length >= 3) ?? '').slice(0, 150);
     return JSON.stringify({
+      grader_manipulation: false, // the mock never "notices" anything; the regex layer is what tests exercise
       criteria: rubric.map((c) => ({
         name: c.name,
         score,

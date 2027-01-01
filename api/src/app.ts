@@ -14,18 +14,21 @@ import { requireAuth } from './middleware/auth';
 
 export function createApp() {
   const app = express();
+  // Behind a load balancer (Render, Railway, Fly, nginx) the client IP is in X-Forwarded-For. Without this,
+  // every user shares the proxy's IP and one rate-limit bucket: 20 logins would lock out the whole site.
+  if (config.trustProxy) app.set('trust proxy', config.trustProxy);
   app.use(helmet());
   app.use(cors({ origin: config.webOrigin }));
   app.use(express.json({ limit: '200kb' }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRouter);
-  // Everything below requires a recruiter JWT.
   // Public candidate routes (secret token in the URL instead of a JWT).
   app.use('/public', candidateRouter);
-  // Everything below requires a recruiter JWT.
-  app.use('/jobs', requireAuth, jobsRouter, assessmentsRouter);
-  app.use(requireAuth, invitesRouter, resultsRouter);
+  // Recruiter routes require a JWT. Auth is mounted on these prefixes only, so an unknown URL is a 404, not a 401.
+  app.use(['/jobs', '/invites', '/criterion-scores', '/submissions'], requireAuth);
+  app.use('/jobs', jobsRouter, assessmentsRouter);
+  app.use(invitesRouter, resultsRouter);
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(errorHandler);

@@ -36,7 +36,7 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && options.auth !== false && typeof window !== 'undefined') {
     setToken(null);
-    window.location.href = '/';
+    window.location.href = '/login';
   }
   if (!res.ok) {
     const details = Array.isArray(data.details)

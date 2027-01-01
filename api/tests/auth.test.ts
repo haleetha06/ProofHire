@@ -1,7 +1,7 @@
-import { app, request, resetDb, pool } from './helpers';
+import { app, request, resetDb, pool, closeDb } from './helpers';
 
 beforeEach(resetDb);
-afterAll(() => pool.end());
+afterAll(closeDb);
 
 describe('auth', () => {
   it('registers and logs in', async () => {
