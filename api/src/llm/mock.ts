@@ -1,12 +1,12 @@
 // Deterministic fake LLM. Used when ANTHROPIC_API_KEY is empty and in ALL tests.
 // It parses the same prompts the real model receives, so the full pipeline (prompt -> JSON -> zod -> checks) is exercised.
-import { LlmProvider, LlmRequest } from './types';
+import { LlmProvider, LlmRequest, userText } from './types';
 
 export class MockProvider implements LlmProvider {
   readonly model = 'mock-llm-v1';
 
   async complete(req: LlmRequest): Promise<string> {
-    return req.purpose === 'generate_assessment' ? this.assessment(req.user) : this.evaluation(req.user);
+    return req.purpose === 'generate_assessment' ? this.assessment(userText(req)) : this.evaluation(userText(req));
   }
 
   private assessment(prompt: string): string {

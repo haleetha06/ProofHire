@@ -144,13 +144,14 @@ export function AntiCheat() {
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, { once: true, margin: '-120px' });
   const reduce = useReducedMotion();
-  const [typed, setTyped] = useState(0);
+  const [typedSoFar, setTyped] = useState(0);
   const full = HONEST + ATTACK;
+  // With reduced motion the text appears whole: derived here instead of set from an effect.
+  const typed = inView && reduce ? full.length : typedSoFar;
   const done = typed >= full.length;
 
   useEffect(() => {
-    if (!inView) return;
-    if (reduce) { setTyped(full.length); return; }
+    if (!inView || reduce) return;
     let i = 0;
     const t = setInterval(() => {
       i += 1;

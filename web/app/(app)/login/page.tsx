@@ -2,7 +2,7 @@
 // Recruiter login / register.
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { api, setToken } from '@/lib/api';
+import { api } from '@/lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,12 +17,11 @@ export default function LoginPage() {
     setError('');
     setBusy(true);
     try {
-      const res = await api<{ token: string }>(`/auth/${mode}`, {
+      await api(`/auth/${mode}`, {
         method: 'POST',
         body: { email, password },
         auth: false,
       });
-      setToken(res.token);
       router.push('/jobs');
     } catch (err) {
       setError((err as Error).message);

@@ -33,6 +33,16 @@ export function parseTrustProxy(raw: string | undefined): number | false {
   return n;
 }
 
+/**
+ * PROXY_SHARED_SECRET: shared with the web app's /api proxy, which uses it to vouch for the client address it
+ * forwards (see middleware/clientIp.ts). Unset = the forwarded address is never believed.
+ */
+function proxySharedSecret(): string {
+  const v = process.env.PROXY_SHARED_SECRET ?? '';
+  if (v && v.length < 32) throw new Error('PROXY_SHARED_SECRET must be at least 32 random characters');
+  return v;
+}
+
 /** Max background AI evaluations running at once in this process (protects the provider's rate limit). */
 function evalConcurrency(): number {
   const n = Number(process.env.EVAL_CONCURRENCY ?? 4);
@@ -40,19 +50,33 @@ function evalConcurrency(): number {
   return n;
 }
 
+function parseEffort(v: string | undefined): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  const ok = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  if (!v) return 'high';
+  if ((ok as readonly string[]).includes(v)) return v as (typeof ok)[number];
+  throw new Error(`LLM_EFFORT must be one of ${ok.join(', ')}`);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: jwtSecret(),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  proxySharedSecret: proxySharedSecret(),
   evalConcurrency: evalConcurrency(),
   // Pause before new AI calls after the provider says "slow down" (when it gives no Retry-After). Short in tests.
   evalCooldownMs: process.env.NODE_ENV === 'test' ? 50 : 10_000,
   webOrigin: process.env.WEB_ORIGIN ?? 'http://localhost:3000',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
+  llmEffort: parseEffort(process.env.LLM_EFFORT),
   isTest: process.env.NODE_ENV === 'test',
   isProduction,
+  // Email: Resend when a key is set; otherwise logged to the console in development (see src/email).
+  resendApiKey: process.env.RESEND_API_KEY || '',
+  emailFrom: process.env.EMAIL_FROM || 'ProofHire <onboarding@resend.dev>',
+  // An invite link that is never opened stops working after this many days (a started session is unaffected).
+  inviteExpiryDays: 14,
   // Candidates get this many extra seconds after the deadline (network latency etc.).
   submitGraceSeconds: 30,
 };

@@ -6,6 +6,7 @@ import {
 } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { MockProvider } from '../src/llm/mock';
+import { userText } from '../src/llm/types';
 import { publicRateLimiters } from '../src/routes/candidate';
 import { parseTrustProxy } from '../src/config';
 import { config } from '../src/config';
@@ -34,6 +35,12 @@ async function submitCohort(n: number) {
     expect(res.status).toBe(201);
   }
   return { auth, jobId };
+}
+
+
+/** Skips the per-answer retry backoff, as if its wait had passed (tests check the retry logic, not the clock). */
+async function dueNow() {
+  await pool.query('UPDATE evaluations SET next_attempt_at = NULL');
 }
 
 describe('review 3: candidate rate limits are per invite link, and submit is never blocked', () => {
@@ -126,7 +133,7 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     await settle();
     expect((await pool.query('SELECT status, error FROM evaluations')).rows[0]).toEqual({ status: 'pending', error: null });
 
-    await sweepEvaluations(); // the minute-by-minute sweep picks it up again
+    await dueNow(); await sweepEvaluations(); // the minute-by-minute sweep picks it up again
     await settle();
     expect((await pool.query('SELECT status, attempts FROM evaluations')).rows[0]).toEqual({ status: 'completed', attempts: 2 });
   });
@@ -155,7 +162,7 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     await submitCohort(1);
     await settle();
     for (let i = 1; i < MAX_TRANSIENT_ATTEMPTS; i++) {
-      await sweepEvaluations();
+      await dueNow(); await sweepEvaluations();
       await settle();
     }
     expect((await pool.query('SELECT status, attempts FROM evaluations')).rows[0]).toEqual({
@@ -177,7 +184,7 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     });
     const { auth } = await submitCohort(1);
     await settle();
-    for (let i = 1; i < MAX_TRANSIENT_ATTEMPTS; i++) { await sweepEvaluations(); await settle(); }
+    for (let i = 1; i < MAX_TRANSIENT_ATTEMPTS; i++) { await dueNow(); await sweepEvaluations(); await settle(); }
     expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('failed');
 
     const sub = (await pool.query('SELECT id FROM submissions')).rows[0].id;
@@ -185,8 +192,8 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     await settle();
     // Before the fix this 429 failed it again immediately (the old counter was already at the limit).
     expect((await pool.query('SELECT status, transient_attempts FROM evaluations')).rows[0]).toEqual({ status: 'pending', transient_attempts: 1 });
-    await sweepEvaluations(); await settle(); // 429 again, still queued
-    await sweepEvaluations(); await settle(); // provider recovered
+    await dueNow(); await sweepEvaluations(); await settle(); // 429 again, still queued
+    await dueNow(); await sweepEvaluations(); await settle(); // provider recovered
     expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('completed');
   });
 
@@ -220,7 +227,7 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     await submitCohort(30);
     await settle();
     for (let i = 0; i < MAX_TRANSIENT_ATTEMPTS && (await pool.query(`SELECT 1 FROM evaluations WHERE status='pending'`)).rowCount; i++) {
-      await sweepEvaluations();
+      await dueNow(); await sweepEvaluations();
       await settle();
     }
     const { rows } = await pool.query(`SELECT status, count(*)::int AS n FROM evaluations GROUP BY status ORDER BY status`);
@@ -249,7 +256,7 @@ describe('review 6: AI evaluations are throttled and survive provider rate limit
     // Force one-at-a-time so the order is deterministic.
     await submitCohort(1);
     await settle();
-    await sweepEvaluations();
+    await dueNow(); await sweepEvaluations();
     await settle();
     expect(starts).toHaveLength(2);
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(950);
@@ -265,7 +272,7 @@ describe('found by persona testing: answers in any language are stored, graded a
       model: 'ja',
       complete: async (req) => {
         if (req.purpose !== 'evaluate_submission') return mock.complete(req);
-        const rubric = JSON.parse(req.user.match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
+        const rubric = JSON.parse(userText(req).match(/<rubric>([\s\S]*?)<\/rubric>/)![1]);
         return JSON.stringify({
           criteria: rubric.map((c: { name: string }, i: number) => ({ name: c.name, score: 4, evidence: [sentences[i]], reason: 'ok' })),
         });

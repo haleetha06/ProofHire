@@ -8,3 +8,6 @@ coverage/
 dev-tools/pg/data/
 dev-tools/pg/node_modules/
 dev-tools/shots/
+
+# Local working notes (not for the public repo)
+HANDOFF.md

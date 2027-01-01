@@ -18,8 +18,13 @@ export function createApp() {
   // every user shares the proxy's IP and one rate-limit bucket: 20 logins would lock out the whole site.
   if (config.trustProxy) app.set('trust proxy', config.trustProxy);
   app.use(helmet());
-  app.use(cors({ origin: config.webOrigin }));
-  app.use(express.json({ limit: '200kb' }));
+  // credentials: the web app may call the API directly (not through its /api proxy) and must send the cookie.
+  app.use(cors({ origin: config.webOrigin, credentials: true, allowedHeaders: ['Content-Type', 'Authorization', 'X-ProofHire-CSRF'] }));
+  // reviver: PostgreSQL text can't hold the NUL character (\u0000), so one pasted into an answer made saving and
+  // submitting fail with a 500. It carries no meaning in text, so it is removed from every string on the way in.
+  // limit: answers may be up to 50,000 characters (UTF-16 units). Written as \uXXXX escapes that is 6 bytes each,
+  // about 300 KB, so the old 200kb limit rejected long non-English answers with a 413 before validation ran.
+  app.use(express.json({ limit: '1mb', reviver: (_key, value) => (typeof value === 'string' ? value.replace(/\u0000/g, '') : value) }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRouter);

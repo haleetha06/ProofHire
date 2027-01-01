@@ -12,7 +12,7 @@ export function getLlm(): LlmProvider {
   if (override) return override;
   if (!defaultProvider) {
     defaultProvider = config.anthropicApiKey
-      ? new AnthropicProvider(config.anthropicApiKey, config.llmModel)
+      ? new AnthropicProvider(config.anthropicApiKey, config.llmModel, config.llmEffort)
       : new MockProvider();
   }
   return defaultProvider;

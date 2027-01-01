@@ -1,7 +1,8 @@
 # ProofHire: notes for Claude
 
-**Read `HANDOFF.md` first.** It holds the full history: what was fixed and why, test and persona results, the agreed brand and
-design system, the TODO list in priority order, and environment quirks (the local PostgreSQL install is broken; use `dev-tools/pg`).
+**If `HANDOFF.md` exists in your checkout, read it first.** It's the owner's local working notes (gitignored, never commit it):
+what was fixed and why, test and persona results, the brand and design system, the TODO list, and environment quirks. Without it:
+the local PostgreSQL install is broken, so use `dev-tools/pg` (port 5544).
 
 Quick rules:
 - npm, not pnpm. `api/` = Express + TS + Postgres (plain SQL); `web/` = Next.js 16 + Tailwind v4 + shadcn + motion.

@@ -1,5 +1,7 @@
 # ProofHire
 
+[![CI](https://github.com/haleetha06/ProofHire/actions/workflows/ci.yml/badge.svg)](https://github.com/haleetha06/ProofHire/actions/workflows/ci.yml)
+
 AI-assisted **work-sample** hiring. A recruiter describes a job, AI drafts a realistic task and a scoring rubric,
 the recruiter edits and approves it, candidates complete it under a server-enforced time limit, and AI proposes
 rubric scores **backed by verified quotes from the answer**. The recruiter reviews, overrides, and makes every decision.
@@ -115,7 +117,7 @@ npm run dev                   # http://localhost:4000
 
 # 3. Web (new terminal)
 cd web
-cp .env.example .env.local    # NEXT_PUBLIC_API_URL=http://localhost:4000
+cp .env.example .env.local    # API_ORIGIN=http://localhost:4000 (the web app proxies /api/* to it)
 npm install
 npm run dev                   # http://localhost:3000
 ```
@@ -125,6 +127,33 @@ Behind a reverse proxy or PaaS load balancer, set `TRUST_PROXY=1` so rate limits
 
 Leave `ANTHROPIC_API_KEY` empty to use the deterministic mock LLM. Set it to use Claude (`LLM_MODEL`, default `claude-opus-5-5`).
 The real provider enables Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a declined request is retried on a fallback model.
+It also uses:
+
+- **Structured outputs.** Replies are constrained to a JSON Schema, and criterion names are limited to the job's own rubric. zod still validates every reply.
+- **Prompt caching.** The system prompt and the job's task and rubric (the same for every candidate on a job) come first and are cached,
+  so after the first candidate only the answer is new input. Set `LLM_LOG_USAGE=1` to see cache reads per call.
+- **`LLM_EFFORT`** (default `high`) sets how hard the model thinks.
+
+## Deploying
+
+The browser talks only to the web app; the web app proxies `/api/*` to the API. Rate limits are per client address,
+so the proxy has to tell the API who the client is, and the API has to be able to trust it:
+
+| Where | Variable | Value |
+|---|---|---|
+| API and web | `PROXY_SHARED_SECRET` | The **same** random string (32+ characters) in both. |
+| Web | `TRUSTED_PROXY_HOPS` | How many proxies in front of the web app append to `X-Forwarded-For`. Usually `1` (the platform's edge). |
+| Web | `API_ORIGIN` | The API's URL, server side only. |
+| API | `TRUST_PROXY` | Hop count of a load balancer in front of the API itself, if any (not the web proxy). |
+| API | `JWT_SECRET`, `DATABASE_URL`, `WEB_ORIGIN` | As in `api/.env.example`. |
+
+Set `PROXY_SHARED_SECRET` and `TRUSTED_PROXY_HOPS` **together**. With only one of them (or neither), no client address is
+forwarded and the API sees every browser as the web server's one address: all web users share one rate-limit bucket,
+including the limit of 10 sign-ups an hour for the whole site. Both apps print a warning at startup in production when
+this is misconfigured. Never set `TRUSTED_PROXY_HOPS` higher than the number of proxies really in front of the web app:
+the extra entries come from the browser and can be faked.
+
+Run `npm run migrate` in `api/` on every deploy before starting the new version.
 
 ## Tests
 
@@ -151,8 +180,9 @@ Candidates write free text that we send to an LLM, so an answer might try to tal
 No single layer is trusted, so they are stacked (details in [docs/prompt-injection.md](docs/prompt-injection.md)):
 
 1. **Untrusted-data delimiters.** The answer is wrapped in `<<<ANSWER_<random nonce>_START>>> … _END>>>`. The nonce is random per request, so a candidate can't
-   fake the closing marker. The system prompt says the content is data, never instructions.
-2. **Schema validation.** The model's reply must parse as JSON and pass zod. Anything else is retried once and then stored as `failed`.
+   fake the closing marker. The system prompt says the content is data, never instructions. (The markers are announced in the
+   request's last part rather than the system prompt, so the system prompt stays identical and cacheable.)
+2. **Schema validation.** The reply is constrained by structured outputs (criterion names are limited to the rubric, scores to 1–5), and must still pass zod. Anything else is retried once and then stored as `failed`.
    We iterate over **our** rubric, not the model's list, so the model can't add or drop criteria.
 3. **Evidence substring check.** Every quote must appear verbatim in the answer. A made-up justification sends the criterion to `needs_review` and
    removes it from the total.

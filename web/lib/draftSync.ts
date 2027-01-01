@@ -19,10 +19,18 @@ export interface DraftSync {
    * Saves `text` unless it is already saved or the same text is already being sent.
    * Resolves 'saved', 'unchanged' (nothing to do) or 'failed' (still dirty; the next attempt will resend it).
    */
-  save(text: string): Promise<'saved' | 'unchanged' | 'failed'>;
+  save(text: string): Promise<SaveResult>;
 }
 
-export function createDraftSync(send: SendDraft, initial = ''): DraftSync {
+export type SaveResult = 'saved' | 'unchanged' | 'failed';
+
+/**
+ * onResult is called after EVERY real save attempt ('saved' or 'failed'), whoever started it: the 30-second timer,
+ * the tab-switch save or the page-close save. Anything shown to the candidate about saving (the "Autosave failed"
+ * banner) should be driven from here, so a successful save from any path clears it. (It used to be cleared only by
+ * the timer, so after a tab-switch save worked the banner stayed up.)
+ */
+export function createDraftSync(send: SendDraft, initial = '', onResult?: (result: 'saved' | 'failed', text: string) => void): DraftSync {
   let saved = initial;
   let sending: string | null = null;
   return {
@@ -38,15 +46,18 @@ export function createDraftSync(send: SendDraft, initial = ''): DraftSync {
     async save(text) {
       if (text === saved || text === sending) return 'unchanged';
       sending = text;
+      let result: 'saved' | 'failed';
       try {
         const ok = await send(text);
         if (ok) saved = text;
-        return ok ? 'saved' : 'failed';
+        result = ok ? 'saved' : 'failed';
       } catch {
-        return 'failed';
+        result = 'failed';
       } finally {
         if (sending === text) sending = null;
       }
+      onResult?.(result, text);
+      return result;
     },
   };
 }
