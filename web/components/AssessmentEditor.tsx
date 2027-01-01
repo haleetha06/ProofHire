@@ -1,7 +1,7 @@
 'use client';
 // Shows the AI-generated assessment. Drafts are editable; approved assessments are read-only.
 import { useEffect, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { addCriterion, balanceWeights, LEVELS, MAX_CRITERIA, MIN_CRITERIA, removeCriterion, type Criterion } from '@/lib/rubric';
 
 export type { Criterion };
@@ -34,13 +34,24 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
     onChange?.(a);
   }
 
-  useEffect(() => {
+  // Only a 404 means "no assessment yet". Any other failure is shown as a load error with a retry, never as the
+  // empty state: that state offers Generate, which used to replace the saved draft after a brief outage.
+  const [loadError, setLoadError] = useState('');
+  function fetchAssessment() {
     api<Assessment>(`/jobs/${jobId}/assessment`)
       .then(apply)
-      .catch(() => apply(null))
+      .catch((e) => (e instanceof ApiError && e.status === 404 ? apply(null) : setLoadError((e as Error).message)))
       .finally(() => setLoading(false));
+  }
+  useEffect(() => {
+    fetchAssessment();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
+  function retryLoad() {
+    setLoading(true);
+    setLoadError('');
+    fetchAssessment();
+  }
 
   async function run(label: string, fn: () => Promise<Assessment>) {
     setBusy(label);
@@ -73,6 +84,15 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
   };
 
   if (loading) return <p className="muted">Loading assessment…</p>;
+
+  if (loadError) {
+    return (
+      <div className="card">
+        <p className="error" role="alert">Couldn&apos;t load this job&apos;s assessment: {loadError}</p>
+        <button onClick={retryLoad}>Try again</button>
+      </div>
+    );
+  }
 
   if (!assessment || !draft) {
     return (
