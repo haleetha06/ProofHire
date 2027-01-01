@@ -2,6 +2,7 @@
 // Shows the AI-generated assessment. Drafts are editable; approved assessments are read-only.
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
+import { generateRequest, type GenerateMode } from '@/lib/assessmentRequest';
 import { addCriterion, balanceWeights, LEVELS, MAX_CRITERIA, MIN_CRITERIA, removeCriterion, type Criterion } from '@/lib/rubric';
 
 export type { Criterion };
@@ -70,7 +71,9 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
   const parseSkills = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
   const body = () => ({ skills: parseSkills(skillsText), task: draft!.task, rubric: draft!.rubric });
 
-  const generate = () => run('generate', () => api(`/jobs/${jobId}/assessment/generate`, { method: 'POST' }));
+  // Only Regenerate may replace a saved draft (see lib/assessmentRequest.ts).
+  const generate = (mode: GenerateMode) =>
+    run('generate', () => api(`/jobs/${jobId}/assessment/generate`, generateRequest(mode)));
   const save = () =>
     run('save', () =>
       api(`/jobs/${jobId}/assessment`, { method: 'PUT', body: body() }),
@@ -99,7 +102,7 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
       <div className="card">
         <p>No assessment yet. Generate a draft task and rubric from the job description, then review and edit it.</p>
         {error && <p className="error" role="alert">{error}</p>}
-        <button onClick={generate} disabled={!!busy}>{busy ? 'Generating…' : 'Generate with AI'}</button>
+        <button onClick={() => generate('first')} disabled={!!busy}>{busy ? 'Generating…' : 'Generate with AI'}</button>
       </div>
     );
   }
@@ -226,7 +229,9 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
         <>
           <button onClick={save} disabled={!!busy}>{busy === 'save' ? 'Saving…' : 'Save changes'}</button>
           <button onClick={approve} disabled={!!busy || weightTotal !== 100}>Approve (locks it)</button>
-          <button className="secondary" onClick={generate} disabled={!!busy}>
+          <button className="secondary" onClick={() => {
+            if (confirm('Replace this draft with a new AI draft? Your edits will be lost.')) generate('regenerate');
+          }} disabled={!!busy}>
             {busy === 'generate' ? 'Regenerating…' : 'Regenerate (discards edits)'}
           </button>
         </>
