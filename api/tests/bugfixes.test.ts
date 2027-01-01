@@ -1,6 +1,6 @@
 // Regression tests for the 2027-01 bug-fix round (migration 007).
 import {
-  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb,
+  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb, waitForEvaluationStatus,
 } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { MockProvider } from '../src/llm/mock';
@@ -98,7 +98,7 @@ describe('graceful shutdown hands unfinished work back', () => {
     setLlmForTests({ model: 'slow', complete: async (req) => { await gate; return mock.complete(req); } });
     await request(app).post(`/public/a/${inv.token}/start`).expect(200);
     await request(app).post(`/public/a/${inv.token}/submit`).send({ answer: 'I would write tests first.' }).expect(201);
-    expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('running');
+    await waitForEvaluationStatus('running'); // the worker claims it in the background
 
     await drainEvaluations(50);
     expect((await pool.query('SELECT status, lease_until FROM evaluations')).rows[0]).toEqual({ status: 'pending', lease_until: null });

@@ -1,6 +1,6 @@
 // Regression tests for the fairness/reliability fixes on branch fix/fairness-and-reliability.
 import {
-  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb,
+  app, request, resetDb, pool, newRecruiter, createApprovedJob, createInvite, createEvaluatedSubmission, settle, closeDb, waitForEvaluationStatus,
 } from './helpers';
 import { setLlmForTests } from '../src/llm';
 import { LlmProvider, LlmRequest, userText } from '../src/llm/types';
@@ -210,7 +210,7 @@ describe('bugs 4 + 5: evaluation runs in the background and cannot be clobbered'
     await request(app).post(`/public/a/${token}/start`);
     const res = await request(app).post(`/public/a/${token}/submit`).send({ answer: 'I would write tests first.' });
     expect(res.status).toBe(201); // returned while the LLM is still blocked
-    expect((await pool.query('SELECT status FROM evaluations')).rows[0].status).toBe('running');
+    await waitForEvaluationStatus('running'); // the worker claims it in the background
 
     release();
     await settle();
