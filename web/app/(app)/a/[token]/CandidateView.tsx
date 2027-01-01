@@ -47,6 +47,16 @@ export default function CandidatePage() {
         keepalive: document.visibilityState === 'hidden' && text.length < 60_000,
       });
       return res.ok;
+    }, '', (result, text) => {
+      // Every save path reports here (timer, tab switch, page close), so any success clears the banner.
+      if (result === 'saved') {
+        setSavedAt(new Date().toLocaleTimeString());
+        setSaveError('');
+      } else if (text.length > MAX_ANSWER_CHARS) {
+        setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
+      } else {
+        setSaveError('Autosave failed. We will keep trying every 30 seconds; keep this tab open.');
+      }
     });
   }
   const answerRef = useRef('');
@@ -81,12 +91,7 @@ export default function CandidatePage() {
         setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
         return;
       }
-      const result = await draft.current!.save(text);
-      if (result === 'saved') {
-        setSavedAt(new Date().toLocaleTimeString());
-        setSaveError('');
-      }
-      if (result === 'failed') setSaveError('Autosave failed. We will keep trying every 30 seconds; keep this tab open.');
+      await draft.current!.save(text); // the banner is updated by the onResult callback above
     }, AUTOSAVE_MS);
     return () => clearInterval(t);
   }, [view?.state, token]);
