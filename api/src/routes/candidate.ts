@@ -9,6 +9,7 @@ import { config } from '../config';
 import { hashToken } from './invites';
 import { enqueueEvaluation, kickEvaluation } from '../evaluation/store';
 import { autoSubmitExpired } from '../session/autosubmit';
+import { clientIp } from '../middleware/clientIp';
 
 export const candidateRouter = Router();
 
@@ -16,20 +17,27 @@ export const candidateRouter = Router();
 // network) every candidate can share one IP, and an IP limit would then make a big cohort block each other.
 // Submitting is never rate-limited: it is one request per invite, and losing it at the deadline costs a candidate
 // their work. A loose per-IP cap stays only as a flood guard. Tokens are 256-bit, so guessing them is infeasible.
+//
+// Addresses come from clientIp(), like the login limits: behind the web proxy req.ip is the web server for everyone,
+// so the flood guard would otherwise be one bucket for every candidate on the site.
 export function publicRateLimiters(opts: { perTokenPerMin: number; perIpPerMin: number }) {
   const tokenOf = (req: Request) => /^\/a\/([^/]+)/.exec(req.path)?.[1];
-  const isSubmit = (req: Request) => req.method === 'POST' && /^\/a\/[^/]+\/submit\/?$/.test(req.path);
-  const common = { windowMs: 60 * 1000, standardHeaders: true as const, legacyHeaders: false, skip: isSubmit };
+  const isSubmit = (req: Request) => req.method === 'POST' && /^\/a\/[^/]+\/submit\/?$/i.test(req.path);
+  const addr = (req: Request) => ipKeyGenerator(clientIp(req));
+  const common = {
+    windowMs: 60 * 1000, standardHeaders: true as const, legacyHeaders: false, skip: isSubmit,
+    validate: { xForwardedForHeader: false }, // keyed on clientIp(), not on X-Forwarded-For
+  };
   return [
     rateLimit({
       ...common,
       limit: opts.perTokenPerMin,
       keyGenerator: (req) => {
         const token = tokenOf(req);
-        return token ? `t:${hashToken(token)}` : `ip:${ipKeyGenerator(req.ip ?? '')}`;
+        return token ? `t:${hashToken(token)}` : `ip:${addr(req)}`;
       },
     }),
-    rateLimit({ ...common, limit: opts.perIpPerMin }),
+    rateLimit({ ...common, limit: opts.perIpPerMin, keyGenerator: (req) => `ip:${addr(req)}` }),
   ];
 }
 
