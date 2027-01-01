@@ -4,7 +4,19 @@
 // entries worth believing are the ones added by proxies WE run in front of this app (a platform edge such as
 // Vercel's, Render's or Fly's). Each of those appends the address it saw, so with N trusted proxies the real client
 // is the Nth entry from the right; anything further left was written by the client and may be fake.
-import { isIP } from 'node:net';
+// No node:net here: Next also bundles this file for the Edge runtime (instrumentation), where it isn't available.
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/** True for a plain IPv4 or IPv6 address (no port, no brackets, no zone). */
+export function isIpAddress(s: string): boolean {
+  if (IPV4.test(s)) return true;
+  if (!s.includes(':') || !/^[0-9a-fA-F:.]+$/.test(s)) return false;
+  try {
+    return new URL(`http://[${s}]/`).hostname.length > 2; // the URL parser validates IPv6 syntax
+  } catch {
+    return false;
+  }
+}
 
 /** The client address, or null when it can't be known safely (no trusted proxy, or a short or garbled header). */
 export function clientIpFrom(xForwardedFor: string | null, trustedHops: number): string | null {
@@ -12,7 +24,7 @@ export function clientIpFrom(xForwardedFor: string | null, trustedHops: number):
   const entries = xForwardedFor.split(',').map((e) => e.trim()).filter(Boolean);
   if (entries.length < trustedHops) return null;
   const ip = entries[entries.length - trustedHops];
-  return isIP(ip) ? ip : null;
+  return isIpAddress(ip) ? ip : null;
 }
 
 export const CLIENT_IP_HEADER = 'x-proofhire-client-ip';

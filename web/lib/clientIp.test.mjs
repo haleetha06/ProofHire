@@ -51,3 +51,13 @@ test('warns when only one of the secret and the hop count is set', async () => {
   assert.match(proxyConfigWarning({ hops: '1' }), /PROXY_SHARED_SECRET is not set/);
   assert.match(proxyConfigWarning({ hops: '1' }), /10 sign-ups an hour/);
 });
+
+test('address check accepts real IPv4/IPv6 and rejects everything else (no node:net needed)', async () => {
+  const { isIpAddress } = await import('./clientIp.ts');
+  for (const ok of ['198.51.100.7', '0.0.0.0', '255.255.255.255', '2001:db8::1', '::1', '::ffff:192.0.2.1', 'fe80::1']) {
+    assert.equal(isIpAddress(ok), true, ok);
+  }
+  for (const bad of ['256.1.1.1', '1.2.3', '01.2.3.4x', '1.2.3.4:80', '[::1]', 'example.com', '', ' ', '2001:db8::1::2', 'gggg::1', '1.2.3.4 ']) {
+    assert.equal(isIpAddress(bad), false, JSON.stringify(bad));
+  }
+});
