@@ -83,10 +83,7 @@ test('offline and back: the failure is shown, nothing is lost, the message clear
   expect((await submissions(token))[0].answer_text).toMatch(/And more in the tunnel\.$/);
 });
 
-test('submitting while offline says so, keeps the answer, and works once back online', async ({ page, context, browserName }) => {
-  // KNOWN BUG (Part B finding): Firefox offline answers the page's status check from its HTTP cache (the API sends
-  // no Cache-Control), so the page jumps back to the old "Start assessment" screen. Remove when fixed.
-  test.fail(browserName === 'firefox', 'Firefox shows a stale cached "not started" screen when offline');
+test('submitting while offline says so, keeps the answer, and works once back online', async ({ page, context }) => {
   watch(page);
   const { token, box } = await startedCandidate(page);
   await box.fill('Final answer written on a bad connection.');
