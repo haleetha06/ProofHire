@@ -80,7 +80,7 @@ test("another recruiter opening the owner's pages in the browser sees no data", 
   await loginContext(page.context(), other.email);
   for (const path of [`/jobs/${owner.jobId}`, `/jobs/${owner.jobId}/results`]) {
     await page.goto(path);
-    await expect(page.getByText('Not found', { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(page.getByText("We couldn't find this job.").filter({ visible: true })).toBeVisible();
     await expect(page.getByText(/Private Person|An answer only the owner may read/)).toHaveCount(0);
   }
 });

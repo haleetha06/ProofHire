@@ -316,4 +316,30 @@ test.describe('Part B follow-ups', () => {
     await expect(page.getByText("The AI couldn't produce a usable draft this time. Please try Generate again.")).toBeVisible();
     await expect(page.getByText(/LLM|invalid output|attempts|Too big/)).toHaveCount(0);
   });
+
+  test('"Decision support only." appears once on the results page', async ({ page }) => {
+    const { api, email } = await newRecruiter();
+    const jobId = await approvedJob(api);
+    await loginContext(page.context(), email);
+    await page.goto(`/jobs/${jobId}/results`);
+    const notice = page.locator('p.notice').filter({ hasText: 'Decision support only.' });
+    await expect(notice).toBeVisible();
+    expect(((await notice.textContent()) ?? '').match(/Decision support only/g)).toHaveLength(1);
+    await expect(notice).toContainText('AI scores are proposals');
+  });
+
+  test('a job that is not yours (or does not exist) explains itself and links back to Jobs', async ({ page }) => {
+    const owner = await newRecruiter('owner');
+    const jobId = await createJob(owner.api, 'Owner-only job');
+    const other = await newRecruiter('other');
+    await loginContext(page.context(), other.email);
+    for (const path of [`/jobs/${jobId}`, `/jobs/${jobId}/results`, '/jobs/00000000-0000-0000-0000-000000000000']) {
+      await page.goto(path);
+      await expect(page.getByText("We couldn't find this job.").filter({ visible: true })).toBeVisible();
+      await expect(page.getByText('Owner-only job')).toHaveCount(0);
+    }
+    await page.getByRole('link', { name: '← Back to your jobs' }).click();
+    await expect(page).toHaveURL(/\/jobs$/);
+    await expect(page.getByRole('heading', { name: 'Your jobs' })).toBeVisible();
+  });
 });

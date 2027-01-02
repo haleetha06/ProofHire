@@ -6,6 +6,8 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import { api } from '@/lib/api';
 import AuditHistory from '@/components/AuditHistory';
+import JobNotFound from '@/components/JobNotFound';
+import { decisionNote } from '@/lib/resultsText';
 
 type CriterionRow = {
   id: string;
@@ -314,12 +316,14 @@ export default function ResultsPage() {
     return () => clearInterval(t);
   }, [evaluating, load]);
 
+  if (error === 'Not found') return (<><Header /><JobNotFound /></>);
+
   return (
     <>
       <Header />
       <p><Link href={`/jobs/${id}`}>← Back to job</Link></p>
       <h1>Results</h1>
-      <p className="notice"><strong>Decision support only.</strong> {data?.label ?? ''} Only candidates whose every criterion has a verified score (or your override) are ranked, so totals are always comparable.</p>
+      <p className="notice"><strong>Decision support only.</strong> {decisionNote(data?.label)} Only candidates whose every criterion has a verified score (or your override) are ranked, so totals are always comparable.</p>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 400 }}>
         <input type="checkbox" style={{ width: 'auto' }} checked={showNames} onChange={(e) => void toggleNames(e.target.checked)} />
         Show candidate names (hidden by default to reduce bias; showing them is recorded in the history)
