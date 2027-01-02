@@ -6,6 +6,7 @@ import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
 import { timerAnnouncement } from '@/lib/timerAnnouncement';
 import { clearsOnNextSave } from '@/lib/connectionError';
+import { keepaliveAllowed } from '@/lib/keepalive';
 import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
@@ -41,14 +42,16 @@ export default function CandidatePage() {
   const offset = useRef(0); // server clock minus browser clock
   // Tracks what the server has CONFIRMED; text only counts as saved after a 2xx (see lib/draftSync.ts).
   const draft = useRef<DraftSync | null>(null);
+  const leaving = useRef(false); // set by pagehide (refresh, close, navigate away)
   if (!draft.current) {
     draft.current = createDraftSync(async (text) => {
+      const body = JSON.stringify({ text });
       const res = await fetch(`${API_URL}/public/a/${token}/draft`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        // keepalive lets the request finish while the page unloads, but browsers cap its body at 64 KB.
-        keepalive: document.visibilityState === 'hidden' && text.length < 60_000,
+        body,
+        // keepalive lets the save finish while the page unloads (see lib/keepalive.ts for the 64 KB limit).
+        keepalive: keepaliveAllowed(body, { hidden: document.visibilityState === 'hidden', leaving: leaving.current }),
       });
       return res.ok;
     }, '', (result, text) => {
@@ -151,11 +154,19 @@ export default function CandidatePage() {
     if (view?.state !== 'in_progress') return;
     const flush = () => void draft.current!.save(answerRef.current);
     const onVisibility = () => document.visibilityState === 'hidden' && flush();
+    // Safari fires pagehide on refresh while the page is still "visible"; mark it as leaving so the save uses keepalive.
+    const onPageHide = () => {
+      leaving.current = true;
+      flush();
+    };
+    const onPageShow = () => { leaving.current = false; }; // back from the back/forward cache
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [view?.state, token]);
 

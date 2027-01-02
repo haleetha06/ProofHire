@@ -42,10 +42,7 @@ test('start, autosave every 30 seconds, submit', async ({ page }) => {
   expect(subs[0].answer_text).toBe('My first idea is to compare this week with the same week last year.');
 });
 
-test('refresh: a saved answer comes back, and so does one typed just before refreshing', async ({ page, browserName }) => {
-  // KNOWN BUG (Part B finding): in WebKit/Safari the save on the way out doesn't arrive, so up to 30 s of typing is
-  // lost on refresh. Likely cause: keepalive is only set when the page is already hidden. Remove when fixed.
-  test.fail(browserName === 'webkit', 'Safari loses text typed just before a refresh');
+test('refresh: a saved answer comes back, and so does one typed just before refreshing', async ({ page }) => {
   watch(page);
   const { path, token, box } = await startedCandidate(page);
   await box.fill('Saved part.');
