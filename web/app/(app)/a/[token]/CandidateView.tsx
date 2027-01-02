@@ -7,6 +7,7 @@ import { createDraftSync, DraftSync } from '@/lib/draftSync';
 import { timerAnnouncement } from '@/lib/timerAnnouncement';
 import { clearsOnNextSave } from '@/lib/connectionError';
 import { keepaliveAllowed } from '@/lib/keepalive';
+import { isAlreadySubmitted, SUBMITTED_ELSEWHERE } from '@/lib/otherTab';
 import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
@@ -46,6 +47,10 @@ export default function CandidatePage() {
   // Tracks what the server has CONFIRMED; text only counts as saved after a 2xx (see lib/draftSync.ts).
   const draft = useRef<DraftSync | null>(null);
   const leaving = useRef(false); // set by pagehide (refresh, close, navigate away)
+  // Two tabs: text from THIS tab that was never sent because the other tab submitted first (shown to copy).
+  const [unsent, setUnsent] = useState<string | null>(null);
+  const submittedHere = useRef(false);
+  const onSaveRefused = useRef<() => void>(() => {});
   if (!draft.current) {
     draft.current = createDraftSync(async (text) => {
       const body = JSON.stringify({ text });
@@ -56,6 +61,7 @@ export default function CandidatePage() {
         // keepalive lets the save finish while the page unloads (see lib/keepalive.ts for the 64 KB limit).
         keepalive: keepaliveAllowed(body, { hidden: document.visibilityState === 'hidden', leaving: leaving.current }),
       });
+      if (res.status === 409) onSaveRefused.current(); // maybe submitted from another tab: check
       return res.ok;
     }, '', (result, text) => {
       // Every save path reports here (timer, tab switch, page close), so any success clears the banner.
@@ -194,15 +200,27 @@ export default function CandidatePage() {
     try { applyView(await api<View>(`/public/a/${token}`, { auth: false })); } catch { /* keep current view */ }
   };
 
+  // An autosave was refused. If the session turns out to be submitted and not from here, another tab sent it.
+  onSaveRefused.current = () => {
+    void refreshView().then(() => {
+      if (viewRef.current?.state === 'submitted' && !submittedHere.current) setUnsent(answerRef.current);
+    });
+  };
+
   async function submit() {
     if (!confirm('Submit your answer? You cannot change it afterwards.')) return;
     setBusy(true);
     setError('');
     try {
       await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
+      submittedHere.current = true;
     } catch (e) {
-      errorClearsOnSave.current = clearsOnNextSave(e);
-      setError((e as Error).message);
+      if (isAlreadySubmitted(e)) {
+        setUnsent(answerRef.current);
+      } else {
+        errorClearsOnSave.current = clearsOnNextSave(e);
+        setError((e as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -221,8 +239,13 @@ export default function CandidatePage() {
     for (;;) {
       try {
         await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
+        submittedHere.current = true;
         break;
       } catch (e) {
+        if (isAlreadySubmitted(e)) {
+          setUnsent(answerRef.current);
+          break;
+        }
         const status = e instanceof ApiError ? e.status : 0;
         void draft.current!.save(answerRef.current);
         if (!shouldRetryAutoSubmit(status, graceEnds - (Date.now() + offset.current))) {
@@ -293,6 +316,17 @@ export default function CandidatePage() {
           <p ref={thanksRef} tabIndex={-1}>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
           {view.auto_submitted && (
             <p className="muted">Time ran out before you clicked Submit, so your last autosaved draft was submitted for you.</p>
+          )}
+          {unsent !== null && (
+            <>
+              <p className="notice" role="alert">{SUBMITTED_ELSEWHERE}</p>
+              {unsent.trim() && (
+                <>
+                  <label htmlFor="unsent">Text from this tab (not sent)</label>
+                  <textarea id="unsent" readOnly dir="auto" value={unsent} onFocus={(e) => e.target.select()} style={{ minHeight: 160 }} />
+                </>
+              )}
+            </>
           )}
         </div>
       )}

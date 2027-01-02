@@ -142,10 +142,34 @@ test('two tabs on the same link: one submission, and the other tab is told', asy
   await expect(page.getByText(/^Thank you\./)).toBeVisible();
 
   await second.getByRole('button', { name: 'Submit answer' }).click();
-  // The second tab must not create a second submission, and must end up telling the candidate it's done.
-  await expect(second.getByText(/^Thank you\.|already submitted/i).first()).toBeVisible();
+  // The second tab says the answer went from elsewhere, that its own text was NOT sent, and keeps it to copy.
+  await expect(second.getByRole('alert').filter({ hasText: 'already submitted from another tab or window' })).toBeVisible();
+  await expect(second.getByText(/the text in this tab was not sent/)).toBeVisible();
+  await expect(second.getByLabel('Text from this tab (not sent)')).toHaveValue('Answer from the second tab.');
+  await expect(second.getByLabel('Text from this tab (not sent)')).not.toBeEditable();
   const subs = await submissions(token);
   expect(subs).toHaveLength(1);
   expect(subs[0].answer_text).toBe('Answer from the first tab.');
   expect(secondDialogs.errors).toEqual([]);
+  // The tab that did submit shows no such message.
+  await expect(page.getByText(/not sent/)).toHaveCount(0);
+});
+
+test('two tabs: the other tab also finds out when its autosave is refused', async ({ page, context }) => {
+  watch(page);
+  const { path, token } = await startedCandidate(page);
+  const second = await context.newPage();
+  watch(second);
+  await second.goto(path);
+  await expect(second.getByLabel('Your answer')).toBeVisible(); // loaded while still in progress (WebKit is slow in background tabs)
+  await page.getByLabel('Your answer').fill('Sent from the first tab.');
+  await page.getByRole('button', { name: 'Submit answer' }).click();
+  await expect(page.getByText(/^Thank you\./)).toBeVisible();
+
+  await second.getByLabel('Your answer').fill('Still typing in the second tab.');
+  await hideTab(second); // autosave: refused, because the session is submitted
+  await expect(second.getByRole('alert').filter({ hasText: 'already submitted from another tab or window' })).toBeVisible();
+  await expect(second.getByLabel('Text from this tab (not sent)')).toHaveValue('Still typing in the second tab.');
+  await expect(second.getByText('Autosave failed')).toHaveCount(0);
+  expect((await submissions(token))[0].answer_text).toBe('Sent from the first tab.');
 });
