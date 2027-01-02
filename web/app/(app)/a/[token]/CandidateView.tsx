@@ -210,7 +210,7 @@ export default function CandidatePage() {
             <p style={{ whiteSpace: 'pre-wrap' }}>{view.task.instructions}</p>
           </div>
           <label htmlFor="answer">Your answer</label>
-          <textarea id="answer" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)}
+          <textarea id="answer" dir="auto" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)}
             aria-describedby="answer-length" />
           <p id="answer-length" className={answer.length > MAX_ANSWER_CHARS ? 'error' : 'muted'}
             style={{ textAlign: 'right', marginTop: 4 }} aria-live="polite">

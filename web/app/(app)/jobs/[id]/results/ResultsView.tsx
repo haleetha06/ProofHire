@@ -207,7 +207,7 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
           )}
 
           <h3>Answer</h3>
-          <pre className="answer">{r.submission.answer_text}</pre>
+          <pre className="answer" dir="auto">{r.submission.answer_text}</pre>
 
           {r.criteria.length > 0 && (
             <>
@@ -227,7 +227,7 @@ function ResultCard({ r, label, reload, jobId }: { r: Result; label: string; rel
                         </td>
                         <td>{c.ai_score ?? '—'}</td>
                         <td>
-                          {c.evidence.map((q, i) => <blockquote key={i}>{q}</blockquote>)}
+                          {c.evidence.map((q, i) => <blockquote key={i} dir="auto">{q}</blockquote>)}
                           <div>{c.reason}</div>
                           {c.review_note && <div className="muted">⚠ {c.review_note}</div>}
                         </td>
