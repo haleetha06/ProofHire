@@ -244,7 +244,7 @@ export default function CandidatePage() {
         <>
           <div className="card row">
             <div>
-              <span className="muted">Time remaining (display only; the server enforces the deadline)</span>
+              <span className="muted">Time remaining</span>
               <div className="timer">{remaining > 0 ? fmt(remaining) : 'Time is up. Submit now.'}</div>
             </div>
             {/* Announced only at 5 minutes and 1 minute left; the visible timer is not read out every second. */}
