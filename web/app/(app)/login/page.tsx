@@ -3,10 +3,11 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { switchLoginMode, type LoginMode } from '@/lib/loginMode';
 
 export default function LoginPage() {
   const router = useRouter();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<LoginMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -42,7 +43,11 @@ export default function LoginPage() {
         <input id="password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" disabled={busy}>{mode === 'login' ? 'Log in' : 'Register'}</button>
-        <button type="button" className="secondary" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
+        <button type="button" className="secondary" onClick={() => {
+          const next = switchLoginMode(mode);
+          setMode(next.mode);
+          setError(next.error);
+        }}>
           {mode === 'login' ? 'Need an account?' : 'Have an account?'}
         </button>
       </form>
