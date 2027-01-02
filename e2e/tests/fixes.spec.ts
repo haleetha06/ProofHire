@@ -157,6 +157,17 @@ test.describe('Fix 1 and 4: candidate start screen, focus moves', () => {
     await expect(page.getByText(/^Thank you\./)).toBeFocused();
   });
 
+  test('typing straight after Start is never lost to the focus move', async ({ page }) => {
+    const { api } = await newRecruiter();
+    const { path } = await invite(api, await approvedJob(api));
+    await page.goto(path);
+    await page.getByRole('button', { name: 'Start assessment' }).click();
+    await page.getByLabel('Your answer').fill('Typed the moment the box appeared.');
+    await page.waitForTimeout(200); // give a late focus move the chance to happen
+    await expect(page.getByLabel('Your answer')).toHaveValue('Typed the moment the box appeared.');
+    await expect(page.getByLabel('Your answer')).toBeFocused();
+  });
+
   test('the focus ring is visible (at least 2px)', async ({ page }) => {
     const { api } = await newRecruiter();
     const { path } = await invite(api, await approvedJob(api));

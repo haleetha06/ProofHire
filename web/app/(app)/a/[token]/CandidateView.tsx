@@ -1,6 +1,6 @@
 'use client';
 // Candidate assessment page. The SERVER owns the deadline; the timer here is display-only.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
@@ -26,6 +26,9 @@ function fmt(ms: number) {
   const m = Math.floor(s / 60);
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
+
+const isTyping = (el: Element | null) =>
+  !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || (el as HTMLElement).isContentEditable);
 
 export default function CandidatePage() {
   const { token } = useParams<{ token: string }>();
@@ -138,7 +141,10 @@ export default function CandidatePage() {
 
   // After Start, focus goes to the instructions; after Submit, to the "Thank you" message. (It used to fall back to
   // the page, so keyboard and screen reader users lost their place.)
-  useEffect(() => {
+  // useLayoutEffect: focus moves before the new screen is painted, so nobody can start typing in the answer box
+  // first and have focus pulled away mid-word. And if focus is already in a text field, it stays there.
+  useLayoutEffect(() => {
+    if (isTyping(document.activeElement)) return;
     if (focusNext.current === 'instructions' && view?.state === 'in_progress') {
       focusNext.current = null;
       instructionsRef.current?.focus();

@@ -72,3 +72,10 @@ test('focus moves to the instructions after Start and to "Thank you" after Submi
   assert.match(candidate, /instructionsRef\.current\?\.focus\(\)/);
   assert.match(candidate, /thanksRef\.current\?\.focus\(\)/);
 });
+
+test('the focus move runs before paint and never takes focus from a text field', () => {
+  const at = candidate.indexOf("focusNext.current === 'instructions' && view?.state");
+  const before = candidate.slice(Math.max(0, at - 400), at);
+  assert.match(before, /useLayoutEffect\(\(\) => \{/, 'useLayoutEffect, not useEffect');
+  assert.match(before, /if \(isTyping\(document\.activeElement\)\) return;/);
+});
