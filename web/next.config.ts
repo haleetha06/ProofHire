@@ -6,6 +6,8 @@ import type { NextConfig } from "next";
 const API_ORIGIN = (process.env.API_ORIGIN ?? "http://localhost:4000").replace(/\/$/, "");
 
 const nextConfig: NextConfig = {
+  // The browser tests (e2e/) build a second copy pointed at their own API; this keeps it apart from .next.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   cacheComponents: true,
   partialPrefetching: true,
   async rewrites() {
