@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
+import { timerAnnouncement } from '@/lib/timerAnnouncement';
 import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
@@ -62,9 +63,17 @@ export default function CandidatePage() {
   const answerRef = useRef('');
   answerRef.current = answer;
   const autoSubmitted = useRef(false);
+  // Keyboard and screen reader support: where focus goes next, and what the countdown announces.
+  const instructionsRef = useRef<HTMLHeadingElement>(null);
+  const thanksRef = useRef<HTMLParagraphElement>(null);
+  const focusNext = useRef<'instructions' | 'thanks' | null>(null);
+  const viewRef = useRef<View | null>(null);
+  const prevRemaining = useRef<number | null>(null);
+  const [timerNote, setTimerNote] = useState('');
 
   const applyView = useCallback((v: View) => {
     offset.current = new Date(v.server_now).getTime() - Date.now();
+    viewRef.current = v;
     setView(v);
     if (v.draft_text !== null) {
       setAnswer((cur) => cur || v.draft_text || '');
@@ -78,7 +87,17 @@ export default function CandidatePage() {
 
   // Display timer tick.
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      const v = viewRef.current;
+      if (v?.state === 'in_progress' && v.deadline) {
+        const left = new Date(v.deadline).getTime() - (at + offset.current);
+        const note = timerAnnouncement(prevRemaining.current, left);
+        prevRemaining.current = left;
+        if (note) setTimerNote(note);
+      }
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -107,6 +126,18 @@ export default function CandidatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now, view]);
 
+  // After Start, focus goes to the instructions; after Submit, to the "Thank you" message. (It used to fall back to
+  // the page, so keyboard and screen reader users lost their place.)
+  useEffect(() => {
+    if (focusNext.current === 'instructions' && view?.state === 'in_progress') {
+      focusNext.current = null;
+      instructionsRef.current?.focus();
+    } else if (focusNext.current === 'thanks' && view?.state === 'submitted') {
+      focusNext.current = null;
+      thanksRef.current?.focus();
+    }
+  }, [view?.state]);
+
   // Save immediately when the tab is hidden or closed, so a crash or closed laptop loses nothing.
   // keepalive lets the request finish even while the page is unloading.
   useEffect(() => {
@@ -125,6 +156,7 @@ export default function CandidatePage() {
     setBusy(true);
     setError('');
     try {
+      focusNext.current = 'instructions';
       applyView(await api<View>(`/public/a/${token}/start`, { method: 'POST', auth: false }));
     } catch (e) {
       setError((e as Error).message);
@@ -148,6 +180,7 @@ export default function CandidatePage() {
     } finally {
       setBusy(false);
     }
+    focusNext.current = 'thanks';
     await refreshView();
   }
 
@@ -174,6 +207,7 @@ export default function CandidatePage() {
       }
     }
     setBusy(false);
+    focusNext.current = 'thanks';
     await refreshView();
   }
 
@@ -201,12 +235,14 @@ export default function CandidatePage() {
           <div className="card row">
             <div>
               <span className="muted">Time remaining (display only; the server enforces the deadline)</span>
-              <div className="timer" aria-live="polite">{remaining > 0 ? fmt(remaining) : 'Time is up. Submit now.'}</div>
+              <div className="timer">{remaining > 0 ? fmt(remaining) : 'Time is up. Submit now.'}</div>
             </div>
+            {/* Announced only at 5 minutes and 1 minute left; the visible timer is not read out every second. */}
+            <p className="sr-only" aria-live="polite">{timerNote}</p>
             <div className="muted" style={{ textAlign: 'right' }}>{savedAt ? `Draft saved at ${savedAt}` : 'Autosaves every 30 s'}</div>
           </div>
           <div className="card">
-            <h2 style={{ marginTop: 0 }}>Instructions</h2>
+            <h2 ref={instructionsRef} tabIndex={-1} style={{ marginTop: 0 }}>Instructions</h2>
             <p style={{ whiteSpace: 'pre-wrap' }}>{view.task.instructions}</p>
           </div>
           <label htmlFor="answer">Your answer</label>
@@ -227,7 +263,7 @@ export default function CandidatePage() {
 
       {view.state === 'submitted' && (
         <div className="card">
-          <p>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
+          <p ref={thanksRef} tabIndex={-1}>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
           {view.auto_submitted && (
             <p className="muted">Time ran out before you clicked Submit, so your last autosaved draft was submitted for you.</p>
           )}
