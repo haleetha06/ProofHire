@@ -61,9 +61,14 @@ describe('malformed LLM output', () => {
     setLlmForTests({ model: 'broken', complete: async () => { calls++; return '{"skills": "not an array"}'; } });
     const { auth } = await newRecruiter();
     const jobId = await createJob(auth);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
     const res = await request(app).post(`/jobs/${jobId}/assessment/generate`).set('Authorization', auth);
     expect(res.status).toBe(502);
-    expect(res.body.error).toMatch(/invalid output after 2 attempts/);
+    // A plain sentence for the recruiter; the technical detail goes to the server log only.
+    expect(res.body.error).toBe("The AI couldn't produce a usable draft this time. Please try Generate again.");
+    expect(res.body.error).not.toMatch(/LLM|invalid output|attempts|skills/);
+    expect(logged.mock.calls.flat().join(' ')).toMatch(/invalid output after 2 attempts/);
+    logged.mockRestore();
     expect(calls).toBe(2);
     // Server still healthy, nothing stored
     expect((await request(app).get('/health')).status).toBe(200);
@@ -74,7 +79,11 @@ describe('malformed LLM output', () => {
     setLlmForTests({ model: 'down', complete: async () => { throw new Error('ECONNRESET'); } });
     const { auth } = await newRecruiter();
     const jobId = await createJob(auth);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
     const res = await request(app).post(`/jobs/${jobId}/assessment/generate`).set('Authorization', auth);
     expect(res.status).toBe(502);
+    expect(res.body.error).toBe("The AI service isn't responding right now. Please try again in a minute.");
+    expect(logged.mock.calls.flat().join(' ')).toMatch(/ECONNRESET/);
+    logged.mockRestore();
   });
 });

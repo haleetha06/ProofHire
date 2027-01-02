@@ -304,3 +304,16 @@ test('no real candidate data is touched: everything here is in the e2e database'
   const rows = await db<{ n: string }>(`SELECT count(*)::text AS n FROM recruiters WHERE email NOT LIKE '%@example.com'`);
   expect(rows[0].n).toBe('0');
 });
+
+test.describe('Part B follow-ups', () => {
+  test('a failed AI generation shows a plain message, not the technical detail', async ({ page }) => {
+    const { api, email } = await newRecruiter();
+    // The mock AI turns title words into skills; a long title makes its output fail validation, like a bad AI reply.
+    const jobId = await createJob(api, 'Senior principal staff distinguished lead architect for global enterprise platform reliability engineering and operations excellence');
+    await loginContext(page.context(), email);
+    await page.goto(`/jobs/${jobId}`);
+    await page.getByRole('button', { name: 'Generate with AI' }).click();
+    await expect(page.getByText("The AI couldn't produce a usable draft this time. Please try Generate again.")).toBeVisible();
+    await expect(page.getByText(/LLM|invalid output|attempts|Too big/)).toHaveCount(0);
+  });
+});

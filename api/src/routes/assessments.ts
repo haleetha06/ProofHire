@@ -44,9 +44,13 @@ assessmentsRouter.post('/:id/assessment/generate', async (req, res) => {
   try {
     draft = await generateAssessment(llm, job, meta);
   } catch (err) {
-    const msg = err instanceof LlmOutputError ? err.message : 'AI provider is unavailable. Please try again.';
-    if (!(err instanceof LlmOutputError)) console.error('LLM error during generation:', (err as Error).message);
-    throw new HttpError(502, msg);
+    // The recruiter gets a plain sentence; the technical detail (which field the AI got wrong, the provider's
+    // error) goes to the server log only.
+    const bad = err instanceof LlmOutputError;
+    console.error(`AI generation failed for job ${job.id} (${bad ? 'unusable output' : 'provider error'}):`, (err as Error).message);
+    throw new HttpError(502, bad
+      ? "The AI couldn't produce a usable draft this time. Please try Generate again."
+      : "The AI service isn't responding right now. Please try again in a minute.");
   }
 
   // Upsert the draft. The WHERE clause guarantees we never overwrite an approved assessment.
