@@ -58,59 +58,17 @@ Set `E2E_DATABASE_URL` to use another database (its name must still end in `_e2e
 API-only checks (cross-recruiter access, CSRF, load, the server sweep) run in the `chromium` project only; the
 browser doesn't change the result.
 
-## Known failures (marked, not hidden)
+## Known problems and flaky tests
 
-Bugs these tests found are kept visible without turning the suite red:
+- `KNOWN` in `accessibility.spec.ts` lists the axe violations present today (landing page and badge contrast, left
+  for the redesign). A new violation fails the test, and so does a fixed one that is still listed, so the list
+  can't go stale.
+- If a bug is found and not fixed yet, mark the test with `test.fail(condition, 'why')` rather than deleting it:
+  when the bug is fixed Playwright reports "expected to fail, but passed", and the line can go.
 
-- `test.fail(...)` in `candidate.spec.ts`: Safari loses text typed just before a refresh; Firefox offline shows a
-  stale cached "Start assessment" screen. When one is fixed, Playwright reports "expected to fail, but passed":
-  delete the `test.fail` line.
-- `KNOWN` in `accessibility.spec.ts`: axe violations present today. A new violation fails the test, and so does a
-  fixed one that is still listed (so the list can't go stale).
+## In CI
 
-## Adding to CI (suggestion; `.github/workflows` is unchanged)
-
-A third job in `ci.yml`, after the API and web jobs pass:
-
-```yaml
-  e2e:
-    name: Browser tests (Playwright)
-    needs: [api, web]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: proofhire_e2e }
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
-    env:
-      E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/proofhire_e2e
-      CI: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 24 }
-      - run: npm ci
-        working-directory: api
-      - run: npx tsx scripts/migrate.ts
-        working-directory: api
-        env: { DATABASE_URL: postgres://postgres:postgres@localhost:5432/proofhire_e2e }
-      - run: npm ci && npm run build
-        working-directory: web
-        env: { NEXT_DIST_DIR: .next-e2e, API_ORIGIN: http://localhost:4100 }
-      - run: npm ci && npx playwright install --with-deps chromium firefox webkit
-        working-directory: e2e
-      - run: npx playwright test
-        working-directory: e2e
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with: { name: playwright-report, path: e2e/playwright-report, retention-days: 7 }
-```
-
-Notes for CI:
-- `CI=true` drops to 2 workers; the full run takes about 5-8 minutes on a standard runner. To keep pull requests
-  fast, run `--project=chromium --project=webkit-phone` on every PR and all six nightly (`schedule:`).
-- `E2E_DATABASE_URL` is read by `tests/env.ts`; Playwright hands it to the API it starts as `DATABASE_URL`.
-- Cache `~/.cache/ms-playwright` keyed on `e2e/package-lock.json` to skip the browser download (~400 MB).
-- Reports are uploaded only on failure; they can contain screenshots of test data only.
+The `e2e` job in `.github/workflows/ci.yml` runs on every pull request and push to main: Chromium and WebKit, at
+desktop and phone size (`--project=chromium --project=chromium-phone --project=webkit --project=webkit-phone`).
+It is in the `needs` list of "PR checks passed", so a failing browser test blocks the merge. Firefox runs locally.
+If something fails, the HTML report (screenshots and traces of test data) is uploaded as an artifact for 7 days.
