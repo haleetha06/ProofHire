@@ -1,7 +1,8 @@
 'use client';
 // Invite candidates (link shown once) and see their progress.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { copyText, COPY_MESSAGE, type CopyOutcome } from '@/lib/copyText';
 import { canRestore, restoreNote, revokeWarning } from '@/lib/invites';
 
 type InviteRow = {
@@ -50,6 +51,15 @@ export default function Invites({ jobId }: { jobId: string }) {
   const [sendEmail, setSendEmail] = useState(true);
   const [issued, setIssued] = useState<(LinkResponse & { who: string }) | null>(null);
   const [error, setError] = useState('');
+  const [copyState, setCopyState] = useState<CopyOutcome | null>(null);
+  const linkInput = useRef<HTMLInputElement>(null);
+
+  async function copyLink() {
+    if (!issued) return;
+    const outcome = await copyText(issued.link);
+    setCopyState(outcome);
+    if (outcome === 'failed') linkInput.current?.select(); // ready for Ctrl+C
+  }
 
   const load = () => api<InviteRow[]>(`/jobs/${jobId}/invites`).then(setRows).catch((e) => setError(e.message));
   useEffect(() => {
@@ -61,9 +71,11 @@ export default function Invites({ jobId }: { jobId: string }) {
     e.preventDefault();
     setError('');
     setIssued(null);
+    setCopyState(null);
     try {
       const res = await api<LinkResponse>(`/jobs/${jobId}/invites`, { method: 'POST', body: { name, email, send_email: sendEmail } });
       setIssued({ ...res, who: name });
+      setCopyState(null);
       setName('');
       setEmail('');
       load();
@@ -100,6 +112,7 @@ export default function Invites({ jobId }: { jobId: string }) {
     try {
       const res = await api<LinkResponse>(`/invites/${r.id}/resend`, { method: 'POST', body: { send_email: sendEmail } });
       setIssued({ ...res, who: r.name });
+      setCopyState(null);
       load();
     } catch (err) {
       setError((err as Error).message);
@@ -133,9 +146,10 @@ export default function Invites({ jobId }: { jobId: string }) {
         <div className="notice" style={{ marginTop: 12 }} role="status">
           <strong>Link for {issued.who}. Copy it now: it is shown only once.</strong>
           <div className="row">
-            <input readOnly value={issued.link} onFocus={(e) => e.target.select()} aria-label="Invite link" />
-            <button type="button" style={{ flex: 0 }} onClick={() => navigator.clipboard?.writeText(issued.link)}>Copy</button>
+            <input ref={linkInput} readOnly value={issued.link} onFocus={(e) => e.target.select()} aria-label="Invite link" />
+            <button type="button" style={{ flex: 0 }} onClick={copyLink}>Copy</button>
           </div>
+          <p role="status" aria-live="polite" className={copyState === 'failed' ? 'error' : 'muted'}>{copyState ? COPY_MESSAGE[copyState] : ''}</p>
           <p className="muted">
             {EMAIL_NOTE[issued.email.status]} Works until {fmtDate(issued.expires_at)} if not opened.
           </p>

@@ -1,8 +1,9 @@
 'use client';
 // Shows the AI-generated assessment. Drafts are editable; approved assessments are read-only.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
-import { generateRequest, type GenerateMode } from '@/lib/assessmentRequest';
+import { generateRequest, isDraftDirty, type GenerateMode } from '@/lib/assessmentRequest';
+import { installLeaveGuard } from '@/lib/leaveGuard';
 import { addCriterion, balanceWeights, LEVELS, MAX_CRITERIA, MIN_CRITERIA, removeCriterion, type Criterion } from '@/lib/rubric';
 
 export type { Criterion };
@@ -27,6 +28,20 @@ export default function AssessmentEditor({ jobId, onChange }: { jobId: string; o
   // The skills box keeps the raw text the recruiter is typing. (Splitting and trimming on every keystroke made
   // it impossible to type a comma or a space, so you couldn't add a skill or write a two-word one.)
   const [skillsText, setSkillsText] = useState('');
+
+  // Unsaved edits: ask before leaving by an in-app link, Back, refresh or closing the tab (lib/leaveGuard.ts).
+  const dirty = isDraftDirty(assessment, draft, skillsText);
+  const dirtyRef = useRef(false);
+  const guardRef = useRef<ReturnType<typeof installLeaveGuard> | null>(null);
+  useEffect(() => {
+    const guard = installLeaveGuard(window, { isDirty: () => dirtyRef.current, ask: (m) => window.confirm(m) });
+    guardRef.current = guard;
+    return () => guard.dispose();
+  }, []);
+  useEffect(() => {
+    dirtyRef.current = dirty;
+    guardRef.current?.update();
+  }, [dirty]);
 
   function apply(a: Assessment | null) {
     setAssessment(a);

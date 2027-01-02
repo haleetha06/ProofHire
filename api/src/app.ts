@@ -18,6 +18,12 @@ export function createApp() {
   // every user shares the proxy's IP and one rate-limit bucket: 20 logins would lock out the whole site.
   if (config.trustProxy) app.set('trust proxy', config.trustProxy);
   app.use(helmet());
+  // Nothing the API returns may be cached: it is per-person and changes by the second. (Firefox offline answered the
+  // candidate page from its cache with an old "not started" copy and sent the candidate back to the Start screen.)
+  app.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   // credentials: the web app may call the API directly (not through its /api proxy) and must send the cookie.
   app.use(cors({ origin: config.webOrigin, credentials: true, allowedHeaders: ['Content-Type', 'Authorization', 'X-ProofHire-CSRF'] }));
   // reviver: PostgreSQL text can't hold the NUL character (\u0000), so one pasted into an answer made saving and

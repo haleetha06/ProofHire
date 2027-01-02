@@ -1,5 +1,5 @@
 # Runs on every pull request and every push to main: API tests against a real Postgres, web lint/types/tests/build,
-# and a guard that migrations already on the base branch are never edited.
+# browser tests (Playwright, Chromium + WebKit), and a guard that migrations already on the base branch are never edited.
 # Protect main with the single check "PR checks passed" (last job): it is green only when everything here is.
 name: CI
 
@@ -102,10 +102,78 @@ jobs:
             exit 1
           fi
 
+  # Browser tests (e2e/, see e2e/README.md): Chromium and WebKit, desktop and 375px phone. Playwright starts its own
+  # API (:4100) and website (:3100, built into web/.next-e2e) against an empty proofhire_e2e database. AI and email
+  # keys are empty: the mock AI grades and nothing is sent. Firefox runs locally (npx playwright test).
+  e2e:
+    name: Browser tests (Chromium + WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: proofhire_e2e
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C.UTF-8
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/proofhire_e2e
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            web/package-lock.json
+            e2e/package-lock.json
+      - name: API dependencies and migrations
+        working-directory: api
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/proofhire_e2e
+          JWT_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+        run: |
+          npm ci
+          npm run migrate
+      - name: Build the e2e copy of the website
+        working-directory: web
+        env:
+          NEXT_DIST_DIR: .next-e2e
+          API_ORIGIN: http://localhost:4100
+        run: |
+          npm ci
+          npm run build
+      - run: npm ci
+        working-directory: e2e
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+      - name: Install Chromium and WebKit (and their system libraries)
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium webkit
+      - name: Run browser tests
+        working-directory: e2e
+        run: npx playwright test --project=chromium --project=chromium-phone --project=webkit --project=webkit-phone
+      - name: Upload the report if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
   passed:
     name: PR checks passed
     if: always()
-    needs: [api, web, migrations-guard]
+    needs: [api, web, migrations-guard, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

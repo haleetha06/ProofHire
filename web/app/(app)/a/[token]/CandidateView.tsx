@@ -1,9 +1,13 @@
 'use client';
 // Candidate assessment page. The SERVER owns the deadline; the timer here is display-only.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
+import { timerAnnouncement } from '@/lib/timerAnnouncement';
+import { clearsOnNextSave } from '@/lib/connectionError';
+import { keepaliveAllowed } from '@/lib/keepalive';
+import { isAlreadySubmitted, SUBMITTED_ELSEWHERE } from '@/lib/otherTab';
 import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
@@ -24,6 +28,9 @@ function fmt(ms: number) {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
+const isTyping = (el: Element | null) =>
+  !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || (el as HTMLElement).isContentEditable);
+
 export default function CandidatePage() {
   const { token } = useParams<{ token: string }>();
   const [view, setView] = useState<View | null>(null);
@@ -31,27 +38,40 @@ export default function CandidatePage() {
   const [error, setError] = useState('');
   // Autosave problems live apart from other errors, so a later successful save can clear them.
   const [saveError, setSaveError] = useState('');
+  // True while `error` is only "could not reach the server": the next successful save proves that's over.
+  const errorClearsOnSave = useRef(false);
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState('');
   const [now, setNow] = useState(Date.now());
   const offset = useRef(0); // server clock minus browser clock
   // Tracks what the server has CONFIRMED; text only counts as saved after a 2xx (see lib/draftSync.ts).
   const draft = useRef<DraftSync | null>(null);
+  const leaving = useRef(false); // set by pagehide (refresh, close, navigate away)
+  // Two tabs: text from THIS tab that was never sent because the other tab submitted first (shown to copy).
+  const [unsent, setUnsent] = useState<string | null>(null);
+  const submittedHere = useRef(false);
+  const onSaveRefused = useRef<() => void>(() => {});
   if (!draft.current) {
     draft.current = createDraftSync(async (text) => {
+      const body = JSON.stringify({ text });
       const res = await fetch(`${API_URL}/public/a/${token}/draft`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        // keepalive lets the request finish while the page unloads, but browsers cap its body at 64 KB.
-        keepalive: document.visibilityState === 'hidden' && text.length < 60_000,
+        body,
+        // keepalive lets the save finish while the page unloads (see lib/keepalive.ts for the 64 KB limit).
+        keepalive: keepaliveAllowed(body, { hidden: document.visibilityState === 'hidden', leaving: leaving.current }),
       });
+      if (res.status === 409) onSaveRefused.current(); // maybe submitted from another tab: check
       return res.ok;
     }, '', (result, text) => {
       // Every save path reports here (timer, tab switch, page close), so any success clears the banner.
       if (result === 'saved') {
         setSavedAt(new Date().toLocaleTimeString());
         setSaveError('');
+        if (errorClearsOnSave.current) {
+          errorClearsOnSave.current = false;
+          setError('');
+        }
       } else if (text.length > MAX_ANSWER_CHARS) {
         setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
       } else {
@@ -62,9 +82,17 @@ export default function CandidatePage() {
   const answerRef = useRef('');
   answerRef.current = answer;
   const autoSubmitted = useRef(false);
+  // Keyboard and screen reader support: where focus goes next, and what the countdown announces.
+  const instructionsRef = useRef<HTMLHeadingElement>(null);
+  const thanksRef = useRef<HTMLParagraphElement>(null);
+  const focusNext = useRef<'instructions' | 'thanks' | null>(null);
+  const viewRef = useRef<View | null>(null);
+  const prevRemaining = useRef<number | null>(null);
+  const [timerNote, setTimerNote] = useState('');
 
   const applyView = useCallback((v: View) => {
     offset.current = new Date(v.server_now).getTime() - Date.now();
+    viewRef.current = v;
     setView(v);
     if (v.draft_text !== null) {
       setAnswer((cur) => cur || v.draft_text || '');
@@ -78,7 +106,17 @@ export default function CandidatePage() {
 
   // Display timer tick.
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      const v = viewRef.current;
+      if (v?.state === 'in_progress' && v.deadline) {
+        const left = new Date(v.deadline).getTime() - (at + offset.current);
+        const note = timerAnnouncement(prevRemaining.current, left);
+        prevRemaining.current = left;
+        if (note) setTimerNote(note);
+      }
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -107,17 +145,40 @@ export default function CandidatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now, view]);
 
+  // After Start, focus goes to the instructions; after Submit, to the "Thank you" message. (It used to fall back to
+  // the page, so keyboard and screen reader users lost their place.)
+  // useLayoutEffect: focus moves before the new screen is painted, so nobody can start typing in the answer box
+  // first and have focus pulled away mid-word. And if focus is already in a text field, it stays there.
+  useLayoutEffect(() => {
+    if (isTyping(document.activeElement)) return;
+    if (focusNext.current === 'instructions' && view?.state === 'in_progress') {
+      focusNext.current = null;
+      instructionsRef.current?.focus();
+    } else if (focusNext.current === 'thanks' && view?.state === 'submitted') {
+      focusNext.current = null;
+      thanksRef.current?.focus();
+    }
+  }, [view?.state]);
+
   // Save immediately when the tab is hidden or closed, so a crash or closed laptop loses nothing.
   // keepalive lets the request finish even while the page is unloading.
   useEffect(() => {
     if (view?.state !== 'in_progress') return;
     const flush = () => void draft.current!.save(answerRef.current);
     const onVisibility = () => document.visibilityState === 'hidden' && flush();
+    // Safari fires pagehide on refresh while the page is still "visible"; mark it as leaving so the save uses keepalive.
+    const onPageHide = () => {
+      leaving.current = true;
+      flush();
+    };
+    const onPageShow = () => { leaving.current = false; }; // back from the back/forward cache
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [view?.state, token]);
 
@@ -125,8 +186,10 @@ export default function CandidatePage() {
     setBusy(true);
     setError('');
     try {
+      focusNext.current = 'instructions';
       applyView(await api<View>(`/public/a/${token}/start`, { method: 'POST', auth: false }));
     } catch (e) {
+      errorClearsOnSave.current = clearsOnNextSave(e);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -137,17 +200,31 @@ export default function CandidatePage() {
     try { applyView(await api<View>(`/public/a/${token}`, { auth: false })); } catch { /* keep current view */ }
   };
 
+  // An autosave was refused. If the session turns out to be submitted and not from here, another tab sent it.
+  onSaveRefused.current = () => {
+    void refreshView().then(() => {
+      if (viewRef.current?.state === 'submitted' && !submittedHere.current) setUnsent(answerRef.current);
+    });
+  };
+
   async function submit() {
     if (!confirm('Submit your answer? You cannot change it afterwards.')) return;
     setBusy(true);
     setError('');
     try {
       await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
+      submittedHere.current = true;
     } catch (e) {
-      setError((e as Error).message);
+      if (isAlreadySubmitted(e)) {
+        setUnsent(answerRef.current);
+      } else {
+        errorClearsOnSave.current = clearsOnNextSave(e);
+        setError((e as Error).message);
+      }
     } finally {
       setBusy(false);
     }
+    focusNext.current = 'thanks';
     await refreshView();
   }
 
@@ -156,13 +233,19 @@ export default function CandidatePage() {
   // meant anything typed since the last 30-second autosave was lost.)
   async function autoSubmit() {
     setBusy(true);
+    errorClearsOnSave.current = false; // time-up messages stay until the submit resolves
     setError('');
     const graceEnds = new Date(view!.deadline!).getTime() + SUBMIT_GRACE_MS;
     for (;;) {
       try {
         await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
+        submittedHere.current = true;
         break;
       } catch (e) {
+        if (isAlreadySubmitted(e)) {
+          setUnsent(answerRef.current);
+          break;
+        }
         const status = e instanceof ApiError ? e.status : 0;
         void draft.current!.save(answerRef.current);
         if (!shouldRetryAutoSubmit(status, graceEnds - (Date.now() + offset.current))) {
@@ -174,6 +257,7 @@ export default function CandidatePage() {
       }
     }
     setBusy(false);
+    focusNext.current = 'thanks';
     await refreshView();
   }
 
@@ -190,6 +274,8 @@ export default function CandidatePage() {
         <div className="card">
           <p>You will have <strong>{view.task.time_limit_minutes} minutes</strong> once you start. The instructions appear when the timer starts.</p>
           <p className="muted">Your work is autosaved every 30 seconds and whenever you leave the page. If time runs out, your answer is submitted automatically. Only your written answer is evaluated; your name and email are never shown to the AI evaluator. A human recruiter makes every decision.</p>
+          {/* Shown here too: a failed Start (no connection, server error) used to do nothing visible. */}
+          {error && <p className="error" role="alert">{error}</p>}
           <button onClick={start} disabled={busy}>Start assessment</button>
         </div>
       )}
@@ -198,17 +284,19 @@ export default function CandidatePage() {
         <>
           <div className="card row">
             <div>
-              <span className="muted">Time remaining (display only; the server enforces the deadline)</span>
-              <div className="timer" aria-live="polite">{remaining > 0 ? fmt(remaining) : 'Time is up. Submit now.'}</div>
+              <span className="muted">Time remaining</span>
+              <div className="timer">{remaining > 0 ? fmt(remaining) : 'Time is up. Submit now.'}</div>
             </div>
+            {/* Announced only at 5 minutes and 1 minute left; the visible timer is not read out every second. */}
+            <p className="sr-only" aria-live="polite">{timerNote}</p>
             <div className="muted" style={{ textAlign: 'right' }}>{savedAt ? `Draft saved at ${savedAt}` : 'Autosaves every 30 s'}</div>
           </div>
           <div className="card">
-            <h2 style={{ marginTop: 0 }}>Instructions</h2>
+            <h2 ref={instructionsRef} tabIndex={-1} style={{ marginTop: 0 }}>Instructions</h2>
             <p style={{ whiteSpace: 'pre-wrap' }}>{view.task.instructions}</p>
           </div>
           <label htmlFor="answer">Your answer</label>
-          <textarea id="answer" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)}
+          <textarea id="answer" dir="auto" style={{ minHeight: 320 }} value={answer} onChange={(e) => setAnswer(e.target.value)}
             aria-describedby="answer-length" />
           <p id="answer-length" className={answer.length > MAX_ANSWER_CHARS ? 'error' : 'muted'}
             style={{ textAlign: 'right', marginTop: 4 }} aria-live="polite">
@@ -225,9 +313,20 @@ export default function CandidatePage() {
 
       {view.state === 'submitted' && (
         <div className="card">
-          <p>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
+          <p ref={thanksRef} tabIndex={-1}>Thank you. Your answer was submitted at {new Date(view.submitted_at!).toLocaleString()}.</p>
           {view.auto_submitted && (
             <p className="muted">Time ran out before you clicked Submit, so your last autosaved draft was submitted for you.</p>
+          )}
+          {unsent !== null && (
+            <>
+              <p className="notice" role="alert">{SUBMITTED_ELSEWHERE}</p>
+              {unsent.trim() && (
+                <>
+                  <label htmlFor="unsent">Text from this tab (not sent)</label>
+                  <textarea id="unsent" readOnly dir="auto" value={unsent} onFocus={(e) => e.target.select()} style={{ minHeight: 160 }} />
+                </>
+              )}
+            </>
           )}
         </div>
       )}

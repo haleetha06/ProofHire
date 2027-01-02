@@ -39,11 +39,13 @@
   :where(.app-shell) .badge.bad { background: #fdecea; color: var(--legacy-danger); }
   :where(.app-shell) table { width: 100%; border-collapse: collapse; }
   :where(.app-shell) th, :where(.app-shell) td { text-align: left; padding: 8px; border-bottom: 1px solid var(--legacy-border); vertical-align: top; }
-  :where(.app-shell) blockquote { margin: 4px 0; padding: 4px 10px; border-left: 3px solid var(--legacy-primary); background: #f3f6ff; font-size: .9rem; white-space: pre-wrap; }
+  :where(.app-shell) blockquote { margin: 4px 0; padding: 4px 10px; border-inline-start: 3px solid var(--legacy-primary); background: #f3f6ff; font-size: .9rem; white-space: pre-wrap; }
   :where(.app-shell) pre.answer { white-space: pre-wrap; background: #fafafa; border: 1px solid var(--legacy-border); padding: 12px; border-radius: 6px; font: inherit; }
   :where(.app-shell) .timer { font-size: 1.4rem; font-weight: 700; }
   :where(.app-shell) .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
   :where(.app-shell) .overflow { overflow-x: auto; }
+  /* A focus ring people can see: 3px, about 5:1 against the page and the cards (WCAG needs 2px and 3:1). */
+  :where(.app-shell) :focus-visible { outline: 3px solid var(--legacy-primary); outline-offset: 2px; }
 }
 
 @theme inline {
@@ -188,3 +190,6 @@
 @layer base {
   body:not(:has(.app-shell)) { background-color: var(--color-ink); }
 }
+
+/* Landing page focus ring: sand on the dark canvas (about 8:1). Unlayered so no utility can hide it. */
+body:not(:has(.app-shell)) :focus-visible { outline: 3px solid var(--color-sand); outline-offset: 2px; }

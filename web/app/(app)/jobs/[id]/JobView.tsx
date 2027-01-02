@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import JobNotFound from '@/components/JobNotFound';
 import Header from '@/components/Header';
 import AssessmentEditor, { Assessment } from '@/components/AssessmentEditor';
 import Invites from '@/components/Invites';
@@ -20,7 +21,8 @@ export default function JobPage() {
     api<Job>(`/jobs/${id}`).then(setJob).catch((e) => setError(e.message));
   }, [id]);
 
-  if (error) return (<><Header /><p className="error">{error}</p></>);
+  if (error === 'Not found') return (<><Header /><JobNotFound /></>);
+  if (error) return (<><Header /><p className="error" role="alert">{error}</p></>);
   if (!job) return (<><Header /><p className="muted">Loading…</p></>);
 
   return (
