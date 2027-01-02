@@ -190,6 +190,8 @@ export default function CandidatePage() {
         <div className="card">
           <p>You will have <strong>{view.task.time_limit_minutes} minutes</strong> once you start. The instructions appear when the timer starts.</p>
           <p className="muted">Your work is autosaved every 30 seconds and whenever you leave the page. If time runs out, your answer is submitted automatically. Only your written answer is evaluated; your name and email are never shown to the AI evaluator. A human recruiter makes every decision.</p>
+          {/* Shown here too: a failed Start (no connection, server error) used to do nothing visible. */}
+          {error && <p className="error" role="alert">{error}</p>}
           <button onClick={start} disabled={busy}>Start assessment</button>
         </div>
       )}
