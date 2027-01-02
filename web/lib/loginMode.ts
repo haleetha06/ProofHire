@@ -4,3 +4,8 @@ export type LoginMode = 'login' | 'register';
 export function switchLoginMode(mode: LoginMode): { mode: LoginMode; error: '' } {
   return { mode: mode === 'login' ? 'register' : 'login', error: '' };
 }
+
+/** The login form's values, read from the form itself when it is submitted. */
+export function readLoginForm(form: FormData): { email: string; password: string } {
+  return { email: String(form.get('email') ?? '').trim(), password: String(form.get('password') ?? '') };
+}

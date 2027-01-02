@@ -1,6 +1,6 @@
 // Part A fixes, checked in a real browser (the unit tests only proved the logic and the markup).
 import { test, expect, type Page } from '@playwright/test';
-import { newRecruiter, loginContext, createJob, approvedJob, invite, watch, inviteIdFor, waitForEvaluation, db, hydrated } from './helpers';
+import { newRecruiter, loginContext, createJob, approvedJob, invite, watch, inviteIdFor, waitForEvaluation, db, hydrated, PASSWORD } from './helpers';
 
 const LEAVE = /unsaved changes to this assessment/;
 
@@ -274,6 +274,17 @@ test.describe('Fixes 5 to 8 in the browser', () => {
     await expect(status).toBeVisible();
     if (browserName === 'chromium') await expect(status).toHaveText('Copied');
     else if (!(await status.textContent())?.startsWith('Copied')) await expect(status).toContainText('Ctrl+C');
+  });
+
+  test('login: an email typed before the page finishes loading is kept, and logging in works', async ({ page }) => {
+    const { email } = await newRecruiter();
+    await page.goto('/login', { waitUntil: 'commit' });
+    await page.getByLabel('Email').fill(email); // as early as the field exists, before React takes over
+    await hydrated(page, '#email');
+    await page.getByLabel(/^Password/).fill(PASSWORD); // this used to wipe the email in Firefox and WebKit
+    await expect(page.getByLabel('Email')).toHaveValue(email);
+    await page.getByRole('button', { name: 'Log in' }).click();
+    await expect(page).toHaveURL(/\/jobs$/);
   });
 
   test('8: a short password gets a plain sentence', async ({ page }) => {
