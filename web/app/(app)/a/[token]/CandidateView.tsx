@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { api, ApiError, API_URL } from '@/lib/api';
 import { createDraftSync, DraftSync } from '@/lib/draftSync';
 import { timerAnnouncement } from '@/lib/timerAnnouncement';
+import { clearsOnNextSave } from '@/lib/connectionError';
 import { MAX_ANSWER_CHARS, shouldRetryAutoSubmit, SUBMIT_GRACE_MS, SUBMIT_RETRY_EVERY_MS } from '@/lib/submitRetry';
 
 type View = {
@@ -32,6 +33,8 @@ export default function CandidatePage() {
   const [error, setError] = useState('');
   // Autosave problems live apart from other errors, so a later successful save can clear them.
   const [saveError, setSaveError] = useState('');
+  // True while `error` is only "could not reach the server": the next successful save proves that's over.
+  const errorClearsOnSave = useRef(false);
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState('');
   const [now, setNow] = useState(Date.now());
@@ -53,6 +56,10 @@ export default function CandidatePage() {
       if (result === 'saved') {
         setSavedAt(new Date().toLocaleTimeString());
         setSaveError('');
+        if (errorClearsOnSave.current) {
+          errorClearsOnSave.current = false;
+          setError('');
+        }
       } else if (text.length > MAX_ANSWER_CHARS) {
         setSaveError(`Your answer is over ${MAX_ANSWER_CHARS.toLocaleString()} characters, so it can't be saved. Shorten it to keep saving.`);
       } else {
@@ -159,6 +166,7 @@ export default function CandidatePage() {
       focusNext.current = 'instructions';
       applyView(await api<View>(`/public/a/${token}/start`, { method: 'POST', auth: false }));
     } catch (e) {
+      errorClearsOnSave.current = clearsOnNextSave(e);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -176,6 +184,7 @@ export default function CandidatePage() {
     try {
       await api(`/public/a/${token}/submit`, { method: 'POST', body: { answer: answerRef.current }, auth: false });
     } catch (e) {
+      errorClearsOnSave.current = clearsOnNextSave(e);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -189,6 +198,7 @@ export default function CandidatePage() {
   // meant anything typed since the last 30-second autosave was lost.)
   async function autoSubmit() {
     setBusy(true);
+    errorClearsOnSave.current = false; // time-up messages stay until the submit resolves
     setError('');
     const graceEnds = new Date(view!.deadline!).getTime() + SUBMIT_GRACE_MS;
     for (;;) {
